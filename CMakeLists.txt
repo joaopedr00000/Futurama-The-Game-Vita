@@ -202,8 +202,9 @@ if(FUT_VITA)
     target_link_libraries(fut_vita PRIVATE fut_core SDL3::SDL3-static
         vitaGL vitashark SceShaccCgExt mathneon taihen_stub
         SceGxm_stub SceDisplay_stub SceCtrl_stub ScePower_stub SceAppMgr_stub
-        SceSysmodule_stub SceShaccCg_stub SceCommonDialog_stub SceKernelDmacmgr_stub
-        SceAudio_stub SceAppUtil_stub SceLibKernel_stub pthread m)
+        SceSysmodule_stub SceShaccCg_stub SceCommonDialog_stub SceKernelDmacMgr_stub
+        SceAudio_stub SceAppUtil_stub SceLibKernel_stub ScePvf_stub ScePgf_stub
+        jpeg freetype png16 z pthread m)
     vita_create_self(eboot.bin fut_vita UNSAFE)
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
         VERSION 00.01 NAME "Futurama Vita (experimental)")

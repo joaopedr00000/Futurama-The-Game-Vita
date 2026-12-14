@@ -1,6 +1,7 @@
 // Native Vita entry point: the original game App, not a separate launcher.
 #include "core/Types.h"
 #include "core/XbeImage.h"
+#include "core/memory/MemoryManager.h"
 #include "core/fs/Vfs.h"
 #include "engine/ni/ScreenCanvas.h"
 #include "game/app/App.h"
@@ -18,7 +19,7 @@
 #include <filesystem>
 #include <vector>
 
-extern "C" { unsigned int _newlib_heap_size_user = 160 * 1024 * 1024; }
+extern "C" { unsigned int _newlib_heap_size_user = 224 * 1024 * 1024; }
 using namespace fut;
 namespace {
 constexpr const char* root = "ux0:data/futurama";
@@ -52,7 +53,13 @@ int main() {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM boot\n");
+    std::fprintf(stderr,"Futurama native ARM boot; newlib heap 224 MiB\n");
+    mem::SetHeapSize(64u * 1024 * 1024);
+    SceKernelFreeMemorySizeInfo memInfo{};
+    memInfo.size=sizeof(memInfo);
+    if(sceKernelGetFreeMemorySize(&memInfo)>=0)
+        std::fprintf(stderr,"Free system memory after startup: USER_RW=%u KiB, CDRAM=%u KiB, PHYCONT=%u KiB\n",
+            unsigned(memInfo.size_user/1024),unsigned(memInfo.size_cdram/1024),unsigned(memInfo.size_phycont/1024));
     scePowerSetArmClockFrequency(444);
     scePowerSetBusClockFrequency(166);
     scePowerSetGpuClockFrequency(222);

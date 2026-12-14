@@ -15,3 +15,7 @@ Use your own original Xbox NTSC-U or PAL disc, not PS2. Copy the image to `ux0:d
 ## Validation status
 
 No Vita3K or physical Vita execution has been performed. A successful CI compile does not establish gameplay compatibility. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
+
+## Memory budget
+
+The VPK requests ATTRIBUTE2=12 (+109 MiB, 365 MiB USER_RW total). Newlib heap: 224 MiB (previously 160), including the 64 MiB internal game heap (previously 38). The remaining nominal USER_RW budget is reserved for native libraries, GPU allocations, threads and OS overhead. Actual free memory is logged at boot. No extra kernel plugin is required. Reinstall the VPK to apply the new SFO.

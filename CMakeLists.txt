@@ -206,6 +206,8 @@ if(FUT_VITA)
         SceAudio_stub SceAppUtil_stub SceLibKernel_stub ScePvf_stub ScePgf_stub
         jpeg freetype png16 z pthread m)
     vita_create_self(eboot.bin fut_vita UNSAFE)
+    # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
+    set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
         VERSION 00.01 NAME "Futurama Vita (experimental)")
     return()

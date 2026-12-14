@@ -1,0 +1,292 @@
+// Experimental hardware backend for the original XD3DDevice stream.
+// The public class name is retained for the PC ABI; this file contains no D3D11 code.
+#include "render/xd3d/D3D11Device.h"
+#include "engine/ni/NiObjects.h"
+#include "render/TextureDecode.h"
+#include <vitaGL.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <unordered_map>
+namespace fut::render::xd3d {
+namespace {
+struct Vertex { float pos[4],normal[3],color[4],uv[4][4]; };
+void Color(u32 argb,float* out) {
+    out[0]=float((argb>>16)&255)/255;out[1]=float((argb>>8)&255)/255;
+    out[2]=float(argb&255)/255;out[3]=float(argb>>24)/255;
+}
+float AsFloat(u32 x) { float f; std::memcpy(&f,&x,4); return f; }
+void Enable(GLenum cap,bool on) { if(on) glEnable(cap); else glDisable(cap); }
+GLenum Address(u32 v) { return v==2?GL_MIRRORED_REPEAT:v>=3?GL_CLAMP_TO_EDGE:GL_REPEAT; }
+GLenum Compare(u32 v) { return v>=0x200&&v<=0x207?v:GL_ALWAYS; }
+GLenum Blend(u32 v) { return v<=1||(v>=0x300&&v<=0x308)?v:GL_ONE; }
+bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
+    struct Masks { u32 a, r, g, b, bytes; };
+    Masks m{};
+    switch (r.format) {
+    case 0x02: m = {0x8000, 0x7C00, 0x03E0, 0x001F, 2}; break;   // A1R5G5B5
+    case 0x03: m = {0, 0x7C00, 0x03E0, 0x001F, 2}; break;        // X1R5G5B5
+    case 0x04: m = {0xF000, 0x0F00, 0x00F0, 0x000F, 2}; break;   // A4R4G4B4
+    case 0x05: m = {0, 0xF800, 0x07E0, 0x001F, 2}; break;        // R5G6B5
+    case 0x06: m = {0xFF000000u, 0xFF0000, 0xFF00, 0xFF, 4}; break;   // A8R8G8B8
+    case 0x07: m = {0, 0xFF0000, 0xFF00, 0xFF, 4}; break;        // X8R8G8B8
+    case 0x0C: case 0x0E: case 0x0F: break;
+    default: return false;
+    }
+    out = DecodedTexture();
+    out.width = r.width, out.height = r.height;
+    const bool block = r.format == 0x0C || r.format == 0x0E || r.format == 0x0F;
+    if (block) out.kind = r.format == 0x0C ? DecodedTexture::Kind::BC1 : r.format == 0x0E ? DecodedTexture::Kind::BC2
+                                                                                        : DecodedTexture::Kind::BC3;
+    auto channel = [](u32 v, u32 mask, u8 empty) {
+        if (!mask) return empty;
+        u32 shift = 0;
+        while (!((mask >> shift) & 1)) ++shift;
+        u32 bits = 0;
+        for (u32 k = mask >> shift; k & 1; k >>= 1) ++bits;
+        const u32 max = (1u << bits) - 1, x = (v & mask) >> shift;
+        return static_cast<u8>((x * 255 + max / 2) / max);
+    };
+    size_t at = 0;
+    for (u32 l = 0, w = r.width, h = r.height; l < std::max(r.levels, 1u); ++l, w = std::max(w / 2, 1u),
+                                                                          h = std::max(h / 2, 1u)) {
+        const size_t bytes = LevelBytes(r.format, w, h);
+        if (at + bytes > r.data.size()) return false;
+        const u8* src = r.data.data() + at;
+        if (block) {
+            out.levels.emplace_back(src, src + bytes);
+        } else {
+            u32 xmask = 0, ymask = 0;                 // (0x001556F0)
+            for (u32 k = 1, bit = 1;; k <<= 1) {
+                bool used = false;
+                if (k < w) xmask |= bit, bit <<= 1, used = true;
+                if (k < h) ymask |= bit, bit <<= 1, used = true;
+                if (!used) break;
+            }
+            std::vector<u8> rgba(size_t(w) * h * 4);
+            u32 yoff = 0;
+            for (u32 y = 0; y < h; ++y) {
+                u32 xoff = 0;
+                for (u32 x = 0; x < w; ++x) {
+                    const u8* p = src + size_t(xoff | yoff) * m.bytes;
+                    const u32 v = m.bytes == 2 ? u32(p[0] | p[1] << 8) : u32(p[0] | p[1] << 8 | p[2] << 16 | u32(p[3]) << 24);
+                    u8* d = &rgba[(size_t(y) * w + x) * 4];
+                    d[0] = channel(v, m.r, 0), d[1] = channel(v, m.g, 0), d[2] = channel(v, m.b, 0);
+                    d[3] = channel(v, m.a, 0xFF);
+                    xoff = (xoff - xmask) & xmask;
+                }
+                yoff = (yoff - ymask) & ymask;
+            }
+            out.levels.push_back(std::move(rgba));
+        }
+        at += bytes;
+    }
+    return true;
+}
+
+}
+struct D3D11Device::Impl {
+    struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; };
+    std::unordered_map<Resource*,Tex> tex;
+    std::vector<Vertex> vertices;
+    std::vector<u16> indices;
+    std::vector<u8> rgba;
+    bool ready=false;
+    u32 width=960,height=544;
+    double scale=1;
+    Filter filter=Filter::Linear;
+    GLuint GetTexture(Resource* r) {
+        if(!r) return 0;
+        if(r->rendered) return Target(r).id;
+        auto& t=tex[r];
+        if(t.id&&t.rev==r->revision) return t.id;
+        DecodedTexture dt;
+        if(r->format==0x24) {
+            const u32 w=r->width&~1u,h=r->height;
+            if(!w||!h||r->data.size()<size_t(w)*h*2) return 0;
+            rgba.resize(size_t(w)*h*4);
+            auto cl=[](int x){return u8(std::clamp(x,0,255));};
+            for(size_t i=0,j=0;i<size_t(w)*h*2;i+=4,j+=8) {
+                const int u=int(r->data[i+1])-128,v=int(r->data[i+3])-128;
+                for(int k=0;k<2;k++){
+                    const int y=std::max(0,int(r->data[i+2*k])-16)*298;
+                    rgba[j+4*k]=cl((y+409*v+128)>>8);
+                    rgba[j+4*k+1]=cl((y-100*u-208*v+128)>>8);
+                    rgba[j+4*k+2]=cl((y+516*u+128)>>8);
+                    rgba[j+4*k+3]=255;
+                }
+            }
+            if(!t.id) glGenTextures(1,&t.id);
+            glBindTexture(GL_TEXTURE_2D,t.id);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+        } else {
+            const auto* st=dynamic_cast<const ni::NiSourceTexture*>(static_cast<const ni::NiObject*>(r->source));
+            const bool xbox=r->levels&&std::any_of(r->data.begin(),r->data.end(),[](u8 v){return v!=0;})&&DecodeXboxTexels(*r,dt);
+            if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return 0;
+            if(!t.id) glGenTextures(1,&t.id);
+            glBindTexture(GL_TEXTURE_2D,t.id);
+            u32 w=dt.width,h=dt.height;
+            for(size_t i=0;i<dt.levels.size();++i,w=std::max(1u,w/2),h=std::max(1u,h/2)){
+                auto& data=dt.levels[i];
+                if(dt.kind==DecodedTexture::Kind::RGBA8)
+                    glTexImage2D(GL_TEXTURE_2D,int(i),GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data.data());
+                else {
+                    GLenum fmt=dt.kind==DecodedTexture::Kind::BC1?GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+                        dt.kind==DecodedTexture::Kind::BC2?GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+                    glCompressedTexImage2D(GL_TEXTURE_2D,int(i),fmt,w,h,0,data.size(),data.data());
+                }
+            }
+        }
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        t.rev=r->revision; return t.id;
+    }
+    Tex& Target(Resource* r) {
+        auto& t=tex[r];
+        if(t.fbo) return t;
+        glGenTextures(1,&t.id);glBindTexture(GL_TEXTURE_2D,t.id);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,r->width,r->height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glGenFramebuffers(1,&t.fbo);glBindFramebuffer(GL_FRAMEBUFFER,t.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,t.id,0);
+        glGenRenderbuffers(1,&t.depth);glBindRenderbuffer(GL_RENDERBUFFER,t.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,r->width,r->height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,t.depth);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_RENDERBUFFER,t.depth);
+        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
+            std::fprintf(stderr,"Incomplete Vita FBO %s\n",r->id.c_str());
+        return t;
+    }
+    Resource* Bind(Resource* r) {
+        if(!r) return nullptr;
+        if(r->parent) r=r->parent;
+        glBindFramebuffer(GL_FRAMEBUFFER,Target(r).fbo);return r;
+    }
+    void Sweep() {
+        for(auto i=tex.begin();i!=tex.end();) {
+            if(i->first->refs){++i;continue;}
+            auto& t=i->second;
+            if(t.fbo)glDeleteFramebuffers(1,&t.fbo);
+            if(t.depth)glDeleteRenderbuffers(1,&t.depth);
+            if(t.id)glDeleteTextures(1,&t.id);
+            i=tex.erase(i);
+        }
+    }
+};
+D3D11Device::D3D11Device():impl_(std::make_unique<Impl>()){}
+D3D11Device::~D3D11Device()=default;
+bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string&) {
+    impl_->width=w;impl_->height=h;vglInit(8*1024*1024);
+    impl_->ready=true;return true;
+}
+void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;}
+void D3D11Device::SetFilter(Filter f){impl_->filter=f;}
+void D3D11Device::SetRenderScale(double f){impl_->scale=f>0?f:1;}
+double D3D11Device::RenderScale()const{return impl_->scale;}
+void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z,u32 stencil){
+    if(!impl_->ready)return;
+    auto* r=impl_->Bind(renderTarget);if(!r)return;
+    float c[4];Color(color,c);glClearColor(c[0],c[1],c[2],c[3]);
+    glClearDepthf(z);glClearStencil(stencil);glDepthMask(GL_TRUE);glStencilMask(255);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    const GLbitfield mask=(flags&0xf0?GL_COLOR_BUFFER_BIT:0)|(flags&1?GL_DEPTH_BUFFER_BIT:0)|(flags&2?GL_STENCIL_BUFFER_BIT:0);
+    const D3DRECT vp={s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),s32(viewport.Y+viewport.Height)};
+    glEnable(GL_SCISSOR_TEST);
+    for(u32 i=0;i<(rects&&count?count:1);++i){
+        auto q=rects&&count?rects[i]:vp;
+        glScissor(q.x1,s32(r->height)-q.y2,std::max(0,q.x2-q.x1),std::max(0,q.y2-q.y1));glClear(mask);
+    }
+    glDisable(GL_SCISSOR_TEST);
+}
+void D3D11Device::Swap(u32){
+    if(!impl_->ready)return;
+    auto& d=*impl_; auto* bb=backBuffer();GLuint id=d.Target(bb).id;
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,d.width,d.height);
+    glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);glDisable(GL_CULL_FACE);glDisable(GL_LIGHTING);glDisable(GL_FOG);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    glActiveTexture(GL_TEXTURE0);glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,id);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,d.filter==Filter::Nearest?GL_NEAREST:GL_LINEAR);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    const float fit=std::min(float(d.width)/bb->width,float(d.height)/bb->height);
+    const float x=bb->width*fit/d.width,y=bb->height*fit/d.height;
+    glColor4f(1,1,1,1);glBegin(GL_TRIANGLE_STRIP);
+    glTexCoord2f(0,0);glVertex3f(-x,-y,0);glTexCoord2f(1,0);glVertex3f(x,-y,0);
+    glTexCoord2f(0,1);glVertex3f(-x,y,0);glTexCoord2f(1,1);glVertex3f(x,y,0);glEnd();
+    vglSwapBuffers(GL_FALSE);d.Sweep();
+}
+void D3D11Device::DrawVertices(u32 p,u32 start,u32 n){Draw(p,nullptr,n,start);}
+void D3D11Device::DrawIndexedVertices(u32 p,u32 n,const u16* data){if(data)Draw(p,data,n,0);}
+void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
+    if(!impl_->ready||!streamSource||!streamStride||!count||count>1000000)return;
+    auto& d=*impl_;const u32 fvf=vertexShader;const bool rhw=(fvf&14)==4,hasN=fvf&16,hasD=fvf&64,hasS=fvf&128;
+    const u32 tc=std::min((fvf>>8)&15,4u);
+    u32 dims[4]={};u32 bytes=(rhw?16:12)+(fvf&32?4:0)+(hasN?12:0)+(hasD?4:0)+(hasS?4:0);
+    for(u32 t=0;t<tc;++t){const u32 a=(fvf>>(16+2*t))&3;dims[t]=a==0?2:a==1?3:a==2?4:1;bytes+=4*dims[t];}
+    if(bytes>streamStride)return;
+    u64 lo=start,hi=u64(start)+count-1;
+    if(list){lo=~u64(0);hi=0;for(u32 i=0;i<count;i++){lo=std::min(lo,u64(list[i])+baseVertex);hi=std::max(hi,u64(list[i])+baseVertex);}}
+    if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536)return;
+    const u32 n=u32(hi-lo+1);d.vertices.resize(n);
+    for(u32 i=0;i<n;++i){
+        auto& v=d.vertices[i];v={};const u8* p=streamSource->data.data()+size_t(lo+i)*streamStride;
+        std::memcpy(v.pos,p,rhw?16:12);p+=rhw?16:12;
+        if(!rhw)v.pos[3]=1;
+        if(fvf&32)p+=4;
+        if(hasN){std::memcpy(v.normal,p,12);p+=12;}
+        if(hasD){u32 a;std::memcpy(&a,p,4);Color(a,v.color);p+=4;}
+        else if(materialSet)std::memcpy(v.color,material.diffuse,16);
+        else std::fill(v.color,v.color+4,1.0f);
+        if(hasS)p+=4;
+        for(u32 t=0;t<tc;++t){std::memcpy(v.uv[t],p,4*dims[t]);p+=4*dims[t];}
+        if(rhw){
+            const float w=v.pos[3]!=0?1/v.pos[3]:1;
+            v.pos[0]=(2*(v.pos[0]-viewport.X)/std::max(1u,viewport.Width)-1)*w;
+            v.pos[1]=(1-2*(v.pos[1]-viewport.Y)/std::max(1u,viewport.Height))*w;
+            v.pos[2]=(2*v.pos[2]-1)*w;v.pos[3]=w;
+        }
+    }
+    GLenum mode=GL_TRIANGLES;
+    switch(primitive){case PT_POINTLIST:mode=GL_POINTS;break;case PT_LINELIST:mode=GL_LINES;break;
+        case PT_LINESTRIP:mode=GL_LINE_STRIP;break;case PT_LINELOOP:mode=GL_LINE_LOOP;break;
+        case PT_TRIANGLELIST:break;case PT_TRIANGLESTRIP:mode=GL_TRIANGLE_STRIP;break;
+        case PT_TRIANGLEFAN:case PT_POLYGON:mode=GL_TRIANGLE_FAN;break;case PT_QUADLIST:break;default:return;}
+    d.indices.clear();
+    auto at=[&](u32 i){return u16((list?u64(list[i])+baseVertex:u64(start)+i)-lo);};
+    if(primitive==PT_QUADLIST){for(u32 i=0;i+3<count;i+=4)d.indices.insert(d.indices.end(),{at(i),at(i+1),at(i+2),at(i),at(i+2),at(i+3)});}
+    else {d.indices.resize(count);for(u32 i=0;i<count;++i)d.indices[i]=at(i);}
+    // Create texture objects before binding the destination (FBO creation changes current target).
+    GLuint tex=d.GetTexture(textures[0]);
+    auto* target=d.Bind(renderTarget);if(!target)return;
+    glViewport(viewport.X,s32(target->height)-s32(viewport.Y+viewport.Height),viewport.Width,viewport.Height);
+    glDepthRangef(viewport.MinZ,viewport.MaxZ);
+    auto* rs=renderState;
+    Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);glDepthFunc(Compare(rs[RS_ZFUNC]));
+    Enable(GL_BLEND,rs[RS_ALPHABLENDENABLE]);glBlendFunc(Blend(rs[RS_SRCBLEND]),Blend(rs[RS_DESTBLEND]));
+    Enable(GL_ALPHA_TEST,rs[RS_ALPHATESTENABLE]);glAlphaFunc(Compare(rs[RS_ALPHAFUNC]),float(rs[RS_ALPHAREF]&255)/255);
+    Enable(GL_CULL_FACE,rs[RS_CULLMODE]==0x900||rs[RS_CULLMODE]==0x901);
+    glFrontFace(rs[RS_CULLMODE]==0x900?GL_CCW:GL_CW);glCullFace(GL_BACK);
+    Enable(GL_STENCIL_TEST,rs[RS_STENCILENABLE]);glStencilFunc(Compare(rs[RS_STENCILFUNC]),rs[RS_STENCILREF],rs[RS_STENCILMASK]);
+    glStencilMask(rs[RS_STENCILWRITEMASK]);glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+    glMatrixMode(GL_PROJECTION);glLoadIdentity();
+    if(!rhw){D3DMATRIX z{};z.m[0][0]=z.m[1][1]=z.m[3][3]=1;z.m[2][2]=2;z.m[3][2]=-1;
+        glLoadMatrixf(&z.m[0][0]);glMultMatrixf(&transforms[TS_PROJECTION].m[0][0]);}
+    glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    if(!rhw){glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);glMultMatrixf(&transforms[TS_WORLD].m[0][0]);}
+    // Approximate fixed-function lighting; the original four-stage combiners need a dedicated shader port.
+    glDisable(GL_LIGHTING);glDisable(GL_FOG);
+    glActiveTexture(GL_TEXTURE0);Enable(GL_TEXTURE_2D,tex&&tc);glBindTexture(GL_TEXTURE_2D,tex);
+    if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,textureState[0][TSS_COLOROP]==2?GL_REPLACE:GL_MODULATE);}
+    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,sizeof(Vertex),d.vertices[0].pos);
+    glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,sizeof(Vertex),d.vertices[0].color);
+    if(tex&&tc){glEnableClientState(GL_TEXTURE_COORD_ARRAY);glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),d.vertices[0].uv[0]);}
+    glDrawElements(mode,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
+    if(tex&&tc)glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_VERTEX_ARRAY);++draws_;
+}
+}

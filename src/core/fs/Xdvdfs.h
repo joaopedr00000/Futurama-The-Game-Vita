@@ -39,7 +39,14 @@ private:
     };
     void Walk(u32 sector, u32 size, const std::string& prefix, int depth);
 
+    #ifdef FUT_VITA
+    struct VitaFile {
+        int fd = -1;
+        ~VitaFile();
+    } file_;
+#else
     std::unique_ptr<std::FILE, FileCloser> file_;
+#endif
     u64 partition_ = 0;
     std::map<std::string, Entry> entries_;
 };

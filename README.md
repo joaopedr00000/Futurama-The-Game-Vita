@@ -130,3 +130,8 @@ Have fun!
 ## Contributors
 
 - [igno2k](https://github.com/igno2k)
+
+
+## PS Vita experimental port
+
+See [Vita build and game data instructions](docs/VITA.md). This target is experimental and not gameplay-validated.

@@ -92,7 +92,7 @@ bool Vfs::DiscFileSize(const std::string& path, u64& size) const {
 bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) const {
     if (image_) {
         const Xdvdfs::Entry* e = image_->Find(path);
-        if (!e || e->directory || offset + size > e->size) return false;
+        if (!e || e->directory || offset > e->size || size > e->size - offset) return false;
         return size == 0 || image_->Read(e->offset + offset, out, size);
     }
     std::filesystem::path p;
@@ -108,7 +108,7 @@ bool Vfs::Mount(const std::string& imgName) {          // orig: MountArchive 0x0
     u64 fileSize;
     if (!DiscFileSize(imgName, fileSize) || fileSize < 4) return false;
     u32 tableSize;
-    if (!ReadDisc(imgName, 0, &tableSize, 4) || tableSize < 4 || tableSize > fileSize) return false;
+    if (!ReadDisc(imgName, 0, &tableSize, 4) || tableSize < 4 || tableSize > fileSize || tableSize > (64u << 20)) return false;
     std::vector<u8> table(tableSize);
     if (!ReadDisc(imgName, 0, table.data(), tableSize)) return false;
     archives_.Add(imgName, ImgArchive(std::move(table)));

@@ -3,6 +3,9 @@
 #include "core/memory/MemoryManager.h"
 
 #include <cstring>
+#ifdef FUT_VITA
+#include <malloc.h>
+#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -427,7 +430,11 @@ void ReserveHeap(u32 size) {
     // VirtualAlloc: zero-filled (orig HEAP_ZERO_MEMORY) and 64 KB aligned.
     g.region = static_cast<u8*>(VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
 #else
+    #ifdef FUT_VITA
+    g.region = static_cast<u8*>(memalign(0x10000, (total + 0xFFFF) & ~0xFFFFu));
+    #else
     g.region = static_cast<u8*>(std::aligned_alloc(0x10000, (total + 0xFFFF) & ~0xFFFFu));
+    #endif
     if (g.region) std::memset(g.region, 0, total);
 #endif
     if (!g.region) FatalError("MemoryManager: cannot reserve %u bytes", size);

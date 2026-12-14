@@ -1,13 +1,26 @@
 # Futurama (Xbox, 2003) as a native Windows / Linux game: the release build, nothing else (no options, tests or
 # tools). Written by the original project's tools/export/export_clean.py from its release configuration.
 cmake_minimum_required(VERSION 3.25)
+option(FUT_VITA "Build the native PS Vita port" OFF)
+if(FUT_VITA AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE FILEPATH "")
+endif()
 project(FuturamaPC LANGUAGES C CXX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Vita")
+    set(FUT_VITA ON)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(MSVC)
+if(FUT_VITA)
+    if(NOT CMAKE_CROSSCOMPILING OR NOT CMAKE_CXX_COMPILER MATCHES "arm-vita-eabi")
+        message(FATAL_ERROR "Use the VitaSDK arm-vita-eabi toolchain")
+    endif()
+    add_compile_definitions(FUT_VITA=1)
+    add_compile_options(-O3 -mcpu=cortex-a9 -mfpu=neon -ffp-contract=off -ffunction-sections -fdata-sections)
+elseif(MSVC)
     add_compile_options(/W4 /permissive- /utf-8 /Zc:__cplusplus)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
@@ -23,6 +36,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # SDL3 (the window, input and clock layer), linked statically: a system SDL3 when CMake finds one, else the pinned
 # release fetched at configure time.
+if(FUT_VITA)
+    find_package(SDL3 CONFIG REQUIRED)
+else()
 find_package(SDL3 CONFIG QUIET)
 if(NOT SDL3_FOUND)
     include(FetchContent)
@@ -51,6 +67,8 @@ if(NOT WIN32)
     find_library(DXVK_D3D11_LIBRARY NAMES dxvk_d3d11 HINTS "${FUT_DXVK_ROOT}/lib" "${FUT_DXVK_ROOT}/lib64" REQUIRED)
     find_library(DXVK_DXGI_LIBRARY NAMES dxvk_dxgi HINTS "${FUT_DXVK_ROOT}/lib" "${FUT_DXVK_ROOT}/lib64" REQUIRED)
 endif()
+
+endif() # desktop dependencies
 
 add_library(fut_core STATIC
     src/core/FatalError.cpp
@@ -170,6 +188,27 @@ add_library(fut_core STATIC
     src/video/xmv/XmvDecoder.cpp
 )
 target_include_directories(fut_core PRIVATE src)
+
+if(FUT_VITA)
+    include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+    add_executable(fut_vita
+        app/game/VitaMain.cpp
+        src/platform/sdl/SdlSoundBackend.cpp
+        src/platform/sdl/MovieService.cpp
+        src/render/TextureDecode.cpp
+        src/render/xd3d/VitaDevice.cpp)
+    target_include_directories(fut_vita PRIVATE src)
+    target_link_options(fut_vita PRIVATE -Wl,--gc-sections)
+    target_link_libraries(fut_vita PRIVATE fut_core SDL3::SDL3-static
+        vitaGL vitashark SceShaccCgExt mathneon taihen_stub
+        SceGxm_stub SceDisplay_stub SceCtrl_stub ScePower_stub SceAppMgr_stub
+        SceSysmodule_stub SceShaccCg_stub SceCommonDialog_stub SceKernelDmacmgr_stub
+        SceAudio_stub SceAppUtil_stub SceLibKernel_stub pthread m)
+    vita_create_self(eboot.bin fut_vita UNSAFE)
+    vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
+        VERSION 00.01 NAME "Futurama Vita (experimental)")
+    return()
+endif()
 
 add_library(fut_render STATIC
     src/platform/sdl/Window.cpp

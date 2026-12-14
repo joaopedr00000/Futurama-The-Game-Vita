@@ -21,6 +21,12 @@ void Enable(GLenum cap,bool on) { if(on) glEnable(cap); else glDisable(cap); }
 GLenum Address(u32 v) { return v==2?GL_MIRRORED_REPEAT:v>=3?GL_CLAMP_TO_EDGE:GL_REPEAT; }
 GLenum Compare(u32 v) { return v>=0x200&&v<=0x207?v:GL_ALWAYS; }
 GLenum Blend(u32 v) { return v<=1||(v>=0x300&&v<=0x308)?v:GL_ONE; }
+GLenum Stencil(u32 v) {
+    switch(v) {case 0:case 0x1e01:case 0x1e02:case 0x1e03:case 0x150a:case 0x8507:case 0x8508:return v;default:return GL_KEEP;}
+}
+GLenum BlendEquation(u32 v) {
+    switch(v) {case 0x800a:case 0x800b:case 0x8007:case 0x8008:return v;default:return GL_FUNC_ADD;}
+}
 bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
     struct Masks { u32 a, r, g, b, bytes; };
     Masks m{};
@@ -117,9 +123,11 @@ struct D3D11Device::Impl {
                     rgba[j+4*k+3]=255;
                 }
             }
-            if(!t.id) glGenTextures(1,&t.id);
+            const bool first=!t.id;
+            if(first) glGenTextures(1,&t.id);
             glBindTexture(GL_TEXTURE_2D,t.id);
-            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+            if(first)glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+            else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         } else {
             const auto* st=dynamic_cast<const ni::NiSourceTexture*>(static_cast<const ni::NiObject*>(r->source));
             const bool xbox=r->levels&&std::any_of(r->data.begin(),r->data.end(),[](u8 v){return v!=0;})&&DecodeXboxTexels(*r,dt);
@@ -259,6 +267,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(primitive==PT_QUADLIST){for(u32 i=0;i+3<count;i+=4)d.indices.insert(d.indices.end(),{at(i),at(i+1),at(i+2),at(i),at(i+2),at(i+3)});}
     else {d.indices.resize(count);for(u32 i=0;i<count;++i)d.indices[i]=at(i);}
     // Create texture objects before binding the destination (FBO creation changes current target).
+    glActiveTexture(GL_TEXTURE0);
     GLuint tex=d.GetTexture(textures[0]);
     auto* target=d.Bind(renderTarget);if(!target)return;
     glViewport(viewport.X,s32(target->height)-s32(viewport.Y+viewport.Height),viewport.Width,viewport.Height);
@@ -268,25 +277,72 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     Enable(GL_BLEND,rs[RS_ALPHABLENDENABLE]);glBlendFunc(Blend(rs[RS_SRCBLEND]),Blend(rs[RS_DESTBLEND]));
     Enable(GL_ALPHA_TEST,rs[RS_ALPHATESTENABLE]);glAlphaFunc(Compare(rs[RS_ALPHAFUNC]),float(rs[RS_ALPHAREF]&255)/255);
     Enable(GL_CULL_FACE,rs[RS_CULLMODE]==0x900||rs[RS_CULLMODE]==0x901);
-    glFrontFace(rs[RS_CULLMODE]==0x900?GL_CCW:GL_CW);glCullFace(GL_BACK);
+    glFrontFace(((rs[RS_CULLMODE]==0x900)!=(rs[RS_FRONTFACE]==0x901))?GL_CCW:GL_CW);glCullFace(GL_BACK);
     Enable(GL_STENCIL_TEST,rs[RS_STENCILENABLE]);glStencilFunc(Compare(rs[RS_STENCILFUNC]),rs[RS_STENCILREF],rs[RS_STENCILMASK]);
-    glStencilMask(rs[RS_STENCILWRITEMASK]);glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+    glStencilMask(rs[RS_STENCILWRITEMASK]);
+    glStencilOp(Stencil(rs[RS_STENCILFAIL]),Stencil(rs[RS_STENCILZFAIL]),Stencil(rs[RS_STENCILPASS]));
+    glBlendEquation(BlendEquation(rs[RS_BLENDOP]));
+    const u32 cw=rs[RS_COLORWRITEENABLE];
+    glColorMask((cw&0x10000)!=0,(cw&0x100)!=0,(cw&1)!=0,(cw&0x1000000)!=0);
     glMatrixMode(GL_PROJECTION);glLoadIdentity();
     if(!rhw){D3DMATRIX z{};z.m[0][0]=z.m[1][1]=z.m[3][3]=1;z.m[2][2]=2;z.m[3][2]=-1;
         glLoadMatrixf(&z.m[0][0]);glMultMatrixf(&transforms[TS_PROJECTION].m[0][0]);}
     glMatrixMode(GL_MODELVIEW);glLoadIdentity();
     if(!rhw){glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);glMultMatrixf(&transforms[TS_WORLD].m[0][0]);}
-    // Approximate fixed-function lighting; the original four-stage combiners need a dedicated shader port.
-    glDisable(GL_LIGHTING);glDisable(GL_FOG);
+    // Fixed-function approximation of the original material and world-space light state.
+    const bool lit=!rhw&&hasN&&rs[RS_LIGHTING];
+    Enable(GL_LIGHTING,lit);
+    if(lit){
+        float ambient[4];Color(rs[RS_AMBIENT],ambient);
+        glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);
+        glMaterialfv(GL_FRONT_AND_BACK,GL_DIFFUSE,material.diffuse);
+        glMaterialfv(GL_FRONT_AND_BACK,GL_AMBIENT,material.ambient);
+        glMaterialfv(GL_FRONT_AND_BACK,GL_EMISSION,material.emissive);
+        glMaterialfv(GL_FRONT_AND_BACK,GL_SPECULAR,material.specular);
+        glMaterialf(GL_FRONT_AND_BACK,GL_SHININESS,std::clamp(material.power,0.0f,128.0f));
+        Enable(GL_COLOR_MATERIAL,hasD&&rs[RS_COLORVERTEX]);
+        // GL light positions are transformed at upload. Use view only, not the object's world matrix.
+        glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);
+        u32 k=0;
+        for(u32 index:activeLights){
+            if(k==4)break;
+            const auto& l=lights.at(index);
+            const GLenum slot=GL_LIGHT0+k++;
+            float p[4]={l.position[0],l.position[1],l.position[2],1};
+            if(l.type==3){p[0]=-l.direction[0];p[1]=-l.direction[1];p[2]=-l.direction[2];p[3]=0;}
+            glLightfv(slot,GL_POSITION,p);glLightfv(slot,GL_DIFFUSE,l.diffuse);
+            glLightfv(slot,GL_AMBIENT,l.ambient);glLightfv(slot,GL_SPECULAR,l.specular);
+            glEnable(slot);
+        }
+        for(;k<4;++k)glDisable(GL_LIGHT0+k);
+        glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
+        glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,sizeof(Vertex),d.vertices[0].normal);
+    }
+    const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
+    Enable(GL_FOG,fog);
+    if(fog){
+        float fc[4];Color(rs[RS_FOGCOLOR],fc);
+        glFogfv(GL_FOG_COLOR,fc);
+        glFogi(GL_FOG_MODE,rs[RS_FOGTABLEMODE]==3?GL_LINEAR:rs[RS_FOGTABLEMODE]==2?GL_EXP2:GL_EXP);
+        glFogf(GL_FOG_START,AsFloat(rs[RS_FOGSTART]));
+        glFogf(GL_FOG_END,AsFloat(rs[RS_FOGEND]));
+        glFogf(GL_FOG_DENSITY,std::max(0.0f,AsFloat(rs[RS_FOGDENSITY])));
+    }
     glActiveTexture(GL_TEXTURE0);Enable(GL_TEXTURE_2D,tex&&tc);glBindTexture(GL_TEXTURE_2D,tex);
     if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
         glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,textureState[0][TSS_COLOROP]==2?GL_REPLACE:GL_MODULATE);}
     glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,sizeof(Vertex),d.vertices[0].pos);
     glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,sizeof(Vertex),d.vertices[0].color);
-    if(tex&&tc){glEnableClientState(GL_TEXTURE_COORD_ARRAY);glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),d.vertices[0].uv[0]);}
+    if(tex&&tc){
+        const u32 stage=std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1);
+        if(textures[0]->format==0x24)for(auto& v:d.vertices){
+            v.uv[stage][0]/=std::max(1u,textures[0]->width);v.uv[stage][1]/=std::max(1u,textures[0]->height);}
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),d.vertices[0].uv[stage]);
+    }
     glDrawElements(mode,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
     if(tex&&tc)glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    if(lit)glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_VERTEX_ARRAY);++draws_;
 }
 }

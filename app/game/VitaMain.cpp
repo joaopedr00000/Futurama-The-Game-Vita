@@ -54,7 +54,7 @@ int main() {
     std::setvbuf(stderr,nullptr,_IONBF,0);
     std::fprintf(stderr,"Futurama native ARM boot\n");
     scePowerSetArmClockFrequency(444);
-    scePowerSetBusClockFrequency(222);
+    scePowerSetBusClockFrequency(166);
     scePowerSetGpuClockFrequency(222);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     fs::Vfs vfs;

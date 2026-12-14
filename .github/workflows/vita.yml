@@ -15,9 +15,7 @@ jobs:
         shell: bash
         run: |
           set -eux
-          vdpm sdl3
-          vdpm vitaGL
-          vdpm vitaShaRK
+          vdpm install sdl3 vitaGL vitaShaRK
       - name: Configure ARM Cortex-A9
         run: cmake -S . -B build-vita -DFUT_VITA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
       - name: Compile game and package

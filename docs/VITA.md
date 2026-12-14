@@ -1,6 +1,6 @@
 # PS Vita native experimental port
 
-The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App, audio model, and movie decoder. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (single texture stage, approximate material colors, incomplete lighting/fog/stencil, no proof of gameplay); this is not a stable release.
+The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App, audio model, and movie decoder. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (single texture stage, approximate material colors, lighting/fog/stencil, no proof of gameplay); this is not a stable release.
 
 ## Build
 

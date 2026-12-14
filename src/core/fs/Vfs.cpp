@@ -2,8 +2,13 @@
 #include "core/fs/Vfs.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#ifdef FUT_VITA
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 namespace fut::fs {
 namespace {
@@ -19,8 +24,22 @@ bool ResolveInFolder(const std::string& root, const std::string& name, std::file
         const std::string part = norm.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
         pos = next == std::string::npos ? norm.size() + 1 : next + 1;
         if (part.empty()) continue;
-        std::error_code ec;
+        if (part == "." || part == "..") return false;
         bool found = false;
+#ifdef FUT_VITA
+        const auto exact=cur/part;
+        SceIoStat st{};
+        if(sceIoGetstat(exact.string().c_str(),&st)>=0) {cur=exact;continue;}
+        const int fd=sceIoDopen(cur.string().c_str());
+        if(fd<0)return false;
+        SceIoDirent de{};
+        while(sceIoDread(fd,&de)>0){
+            if(Xdvdfs::Normalize(de.d_name)==part){cur/=de.d_name;found=true;break;}
+        }
+        sceIoDclose(fd);
+#else
+        std::error_code ec;
+        if (sfs::exists(cur / part, ec)) {cur /= part;continue;}
         for (const auto& entry : sfs::directory_iterator(cur, ec)) {
             if (Xdvdfs::Normalize(entry.path().filename().string()) == part) {
                 cur = entry.path();
@@ -28,6 +47,7 @@ bool ResolveInFolder(const std::string& root, const std::string& name, std::file
                 break;
             }
         }
+        #endif
         if (!found) return false;
     }
     out = cur;
@@ -42,7 +62,13 @@ bool Vfs::Open(const std::string& source, std::string& error) {
     directory_.clear();
     archives_ = ArchiveSet();
     std::error_code ec;
-    if (sfs::is_directory(source, ec)) {
+#ifdef FUT_VITA
+    SceIoStat st{};
+    const bool isDir=sceIoGetstat(source.c_str(),&st)>=0&&SCE_S_ISDIR(st.st_mode);
+#else
+    const bool isDir=sfs::is_directory(source,ec);
+#endif
+    if (isDir) {
         directory_ = source;
     } else {
         image_ = std::make_unique<Xdvdfs>();
@@ -83,10 +109,16 @@ bool Vfs::DiscFileSize(const std::string& path, u64& size) const {
         return true;
     }
     std::filesystem::path p;
+#ifdef FUT_VITA
+    SceIoStat st{};
+    if(!ResolveInFolder(directory_,path,p)||sceIoGetstat(p.string().c_str(),&st)<0||!SCE_S_ISREG(st.st_mode))return false;
+    size=static_cast<u64>(st.st_size);return true;
+#else
     std::error_code ec;
     if (!ResolveInFolder(directory_, path, p) || !std::filesystem::is_regular_file(p, ec)) return false;
     size = std::filesystem::file_size(p, ec);
     return !ec;
+#endif
 }
 
 bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) const {
@@ -97,11 +129,24 @@ bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) 
     }
     std::filesystem::path p;
     if (!ResolveInFolder(directory_, path, p)) return false;
+#ifdef FUT_VITA
+    const int fd=sceIoOpen(p.string().c_str(),SCE_O_RDONLY,0);
+    if(fd<0)return false;
+    bool ok=sceIoLseek(fd,static_cast<SceOff>(offset),SCE_SEEK_SET)>=0;
+    auto* dst=static_cast<u8*>(out);
+    while(ok&&size){
+        const int n=sceIoRead(fd,dst,std::min<size_t>(size,1u<<20));
+        if(n<=0){ok=false;break;}
+        dst+=n;size-=size_t(n);
+    }
+    sceIoClose(fd);return ok;
+#else
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
     in.seekg(static_cast<std::streamoff>(offset));
     in.read(static_cast<char*>(out), static_cast<std::streamsize>(size));
     return static_cast<size_t>(in.gcount()) == size;
+#endif
 }
 
 bool Vfs::Mount(const std::string& imgName) {          // orig: MountArchive 0x00140040 (table read like ReadTable)

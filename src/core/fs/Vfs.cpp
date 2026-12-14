@@ -8,6 +8,7 @@
 #ifdef FUT_VITA
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
 #endif
 
 namespace fut::fs {

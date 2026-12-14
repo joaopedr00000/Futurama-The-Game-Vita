@@ -62,7 +62,8 @@ void LanguageDb::SelectLanguage(const std::string& language, std::span<const u8>
     int slot = -1;
     for (u32 i = 0; i < kLanguageSlots; ++i) {
         const char* name = reinterpret_cast<const char*>(header_.data() + 0x18 + i * 0x20);
-        const size_t len = strnlen(name, 24);
+        const char* nul = static_cast<const char*>(std::memchr(name, 0, 24));
+        const size_t len = nul ? static_cast<size_t>(nul - name) : 24;
         if (StrICmp(language.c_str(), std::string(name, len).c_str()) == 0) {
             currentLanguage_.assign(name, len);
             slot = static_cast<int>(i);

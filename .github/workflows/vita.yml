@@ -22,7 +22,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cmake --build build-vita --parallel 2 2>&1 | tee build-vita/compile.log
+          cmake --build build-vita --parallel 4 -- -k 2>&1 | tee build-vita/compile.log
           test -s build-vita/Futurama-Vita-experimental.vpk
       - name: Upload experimental game package
         uses: actions/upload-artifact@v4

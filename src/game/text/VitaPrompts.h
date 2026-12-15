@@ -13,7 +13,8 @@ namespace fut::text {
 inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vector<u8>& glyphs,bool gameplay){
 #if defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_SIMPLIFIED_WRITE_SUPPORTED)
     SceIoStat st{};
-    const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0;
+    const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0 ||
+        sceIoGetstat("ux0:data/futurama/font_atlas.png",&st)<0;
     const bool mapped=sceIoGetstat("ux0:data/futurama/button_map.txt",&st)>=0;
     if(!dump && !mapped)return; // zero texture-decode overhead during normal boot
     LatinGlyphTable table;
@@ -38,7 +39,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
         }
         std::fprintf(stderr,"[prompts] atlas export result=%d\n",ok);
     }
-    if(!mapped)return;
+    if(!mapped){if(!gameplay)std::fprintf(stderr,"[prompts] no verified button_map.txt; original glyphs retained; export font_atlas.png and font_glyphs.tsv\n");return;}
     auto* map=std::fopen("ux0:data/futurama/button_map.txt","r");
     if(!map)return;
     unsigned code=0,changed=0;

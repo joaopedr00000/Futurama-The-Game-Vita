@@ -1,0 +1,238 @@
+#pragma once
+// Offline test driver. Never changes health, collision, script flags or completion records.
+#include "core/fs/Vfs.h"
+#include "game/app/App.h"
+#include "game/app/Contexts.h"
+#include "game/app/Breakdown.h"
+#include "game/app/MemoryCards.h"
+#include "game/app/PauseMenu.h"
+#include "game/object/Character.h"
+#include "game/object/GenericNpc.h"
+#include "game/level/Session.h"
+#include "game/level/Stage.h"
+#include "game/level/Camera.h"
+#include "game/level/TriggerManager.h"
+#include <psp2/kernel/processmgr.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <set>
+#include <queue>
+#include <string>
+#include <vector>
+#include <cctype>
+namespace fut::vita_lab {
+using ni::NiPoint3;
+inline float Dist(const NiPoint3& a,const NiPoint3& b){
+    const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
+    return std::sqrt(x*x+y*y+z*z);
+}
+inline bool Finite(const NiPoint3& p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);}
+inline u64 Now(){return sceKernelGetProcessTimeWide();}
+class Pilot {
+    std::vector<std::string> levels;
+    std::set<std::string> visited, completed, targets;
+    std::string level,stage,goalName;
+    std::vector<NiPoint3> route;
+    size_t cursor=0;
+    NiPoint3 lastPos{},goal{};
+    float lastHealth=0;
+    int lastLives=-1;
+    unsigned retries=0;
+    u64 sinceLevel=0,lastReport=0,lastMove=0,lastPlan=0,lastPulse=0,session=0;
+    bool havePos=false,halted=false;
+    FILE* trace=nullptr;
+    // Dijkstra over actual map AI links. All mutable state belongs to this driver.
+    bool Plan(const game::LevelData& l,const NiPoint3& from,const NiPoint3& to){
+        route.clear();cursor=0;
+        const game::AiNet* selected=nullptr;int start=-1,end=-1;
+        float best=std::numeric_limits<float>::infinity();
+        for(auto& net:l.aiNets){
+            if(!net || net->nodes.empty() || net->nodes.size()>20000)continue;
+            int s=-1,e=-1;float ds=best,de=best;
+            for(size_t i=0;i<net->nodes.size();++i){
+                auto& pos=net->nodes[i].pos;if(!Finite(pos))continue;
+                float x=Dist(from,pos),y=Dist(to,pos);
+                if(x<ds){ds=x;s=int(i);}if(y<de){de=y;e=int(i);}
+            }
+            if(s>=0&&e>=0&&ds+de<best){best=ds+de;selected=net.get();start=s;end=e;}
+        }
+        if(!selected || best>30.f)return false;
+        const auto& nodes=selected->nodes;
+        using Entry=std::pair<float,int>;
+        std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
+        std::vector<float> cost(nodes.size(),std::numeric_limits<float>::infinity());
+        std::vector<int> prev(nodes.size(),-1);
+        cost[start]=0;open.push({0,start});
+        unsigned expanded=0;
+        while(!open.empty()&&expanded<4096){
+            auto [distance,i]=open.top();open.pop();if(distance!=cost[i])continue;
+            if(i==end)break;++expanded;
+            for(auto& link:nodes[i].links){
+                int j=link.node;if(j<0||size_t(j)>=nodes.size()||!Finite(nodes[j].pos))continue;
+                float n=distance+std::max(0.01f,Dist(nodes[i].pos,nodes[j].pos));
+                if(n<cost[j]){cost[j]=n;prev[j]=i;open.push({n,j});}
+            }
+        }
+        if(!std::isfinite(cost[end]))return false;
+        for(int i=end;i>=0;i=prev[i]){route.push_back(nodes[i].pos);if(i==start)break;}
+        std::reverse(route.begin(),route.end());route.push_back(to);
+        std::fprintf(stderr,"[lab][path] net=%s nodes=%u expanded=%u cost=%.2f\n",selected->name.data(),unsigned(route.size()),expanded,cost[end]);
+        return true;
+    }
+    bool Choose(const game::LevelData& l,const NiPoint3& p){
+        float best=std::numeric_limits<float>::infinity();std::string key;
+        auto consider=[&](const NiPoint3& q,const std::string& k,float bias){
+            if(!Finite(q)||targets.count(k))return;
+            float dist=Dist(p,q);
+            if(dist<1.25f){targets.insert(k);return;}
+            float score=dist+std::fabs(q.y-p.y)*2.f+bias;
+            if(score<best){best=score;goal=q;key=k;}
+        };
+        for(auto& st:l.stages)if(st&&st->IsLoaded()){
+            for(auto& wp:st->waypoints)consider(wp.position,st->name+"/"+wp.name,st.get()==l.currentStage?0.f:15.f);
+        }
+        if(l.triggers)for(auto& rec:l.triggers->records){
+            if(!rec||!rec->target||(rec->kind!=3&&rec->kind!=4&&rec->kind!=6))continue;
+            std::string name=rec->name;
+            for(auto& ch:name)ch=char(std::tolower(static_cast<unsigned char>(ch)));
+            if(name.find("exit")!=std::string::npos||name.find("end")!=std::string::npos||name.find("switch")!=std::string::npos||
+                name.find("button")!=std::string::npos||name.find("hammer")!=std::string::npos||name.find("door")!=std::string::npos)
+                consider(l.triggers->Position(*rec),"trigger/"+rec->name,-2.f);
+        }
+        // Explore actual AI graph nodes when authored waypoints run out.
+        if(key.empty())for(auto& net:l.aiNets)if(net&&net->nodes.size()<=20000){
+            for(size_t i=0;i<net->nodes.size();++i)consider(net->nodes[i].pos,std::string(net->name.data())+"/"+std::to_string(i),0.f);
+        }
+        if(key.empty())return false;
+        goalName=key;lastPlan=Now();route.clear();cursor=0;
+        if(!Plan(l,p,goal))route.push_back(goal);
+        std::fprintf(stderr,"[lab][goal] level=%s stage=%s goal=%s xyz=%.3f,%.3f,%.3f\n",level.c_str(),stage.c_str(),goalName.c_str(),goal.x,goal.y,goal.z);
+        return true;
+    }
+    bool Advance(game::app::App& app,const char* reason){
+        for(auto& next:levels)if(!visited.count(next)){
+            std::fprintf(stderr,"[lab][audit transition NOT completion] from=%s to=%s reason=%s\n",level.c_str(),next.c_str(),reason);
+            app.carry={};app.lives=5;app.SetLevelName(next.c_str());
+            level.clear();route.clear();goalName.clear();havePos=false;
+            return true;
+        }
+        std::fprintf(stderr,"[lab][survey finished] visited=%u genuine_completions=%u discovered=%u reason=%s\n",unsigned(visited.size()),unsigned(completed.size()),unsigned(levels.size()),reason);
+        halted=true;return false;
+    }
+public:
+    explicit Pilot(const fs::Vfs& vfs){
+        session=Now();
+        // Only level IDs accepted by the engine and present in the user's archive.
+        for(int a=1;a<=5;++a)for(int b=1;b<=7;++b){
+            char name[16];std::snprintf(name,sizeof name,"Level%d-%d",a,b);
+            if(game::app::LevelRecords::Index(name)<0)continue;
+            if(vfs.Exists(std::string("Levels/")+name+"/defs.nif"))levels.emplace_back(name);
+        }
+        trace=std::fopen("ux0:data/futurama/lab_trace.csv","a");
+        if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
+        std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
+        for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());
+    }
+    ~Pilot(){if(trace)std::fclose(trace);}
+    const char* First()const{return levels.empty()?"Level1-1":levels.front().c_str();}
+    void Stop(){if(!halted)std::fprintf(stderr,"[lab][manual stop]\n");halted=true;}
+    input::GamepadState Drive(game::app::App& app,bool playing,const input::GamepadState& physical){
+        if((physical.buttons&48)==48)Stop(); // START+SELECT
+        if(halted)return physical;
+        input::GamepadState pad{};
+        const u64 now=Now();const bool pulse=now-lastPulse>=400000;
+        auto press=[&](unsigned button){if(pulse){pad.analog[button]=255;lastPulse=now;}};
+        const auto* loaded=app.ingame?app.ingame->Level():nullptr;
+        const auto* l=loaded?loaded->level.get():nullptr;
+        const bool ready=loaded&&loaded->session&&loaded->session->IsReady();
+        const auto* current=app.Current();
+        if(l && l->name!=level){
+            level=l->name;visited.insert(level);stage.clear();targets.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
+            std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
+        }
+        if(l&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
+            std::fprintf(stderr,"[lab][genuine completion] %s\n",l->name.c_str());
+        const char* action="wait";
+        NiPoint3 pos{};float health=0;
+        if(l&&l->player){pos=l->player->GetWorldPosition();health=l->player->health;}
+        if(current==app.ingame&&app.breakdown&&app.breakdown->open){
+            action="continue_completed";
+            if(!app.breakdown->closing){
+                if(app.breakdown->confirm){if(app.memoryCards&&app.memoryCards->dialog.selection==1)pad.buttons=4;else press(0);}
+                else if(app.breakdown->selection!=1)pad.buttons=8;
+                else press(0);
+            }
+        }else if(current==app.ingame && app.intermission.active){
+            action="cutscene_skip";press(0);
+        }else if(current==app.ingame && app.memoryCards&&app.memoryCards->running){
+            action="card_dialog_wait"; // never guess confirmation for an unknown flow
+        }else if(current==app.ingame && app.pause&&app.pause->shown){
+            action="paused";if(pulse){pad.buttons=16;lastPulse=now;}
+        }else if(current==app.ingame && l && !ready){
+            action="loading";
+            if(sinceLevel&&now-sinceLevel>90000000 && !app.LevelName()[0])Advance(app,"load_timeout");
+        }else if(playing&&l&&l->player&&Finite(pos)){
+            auto& player=*l->player;
+            std::string stageName=l->currentStage?l->currentStage->name:"-";
+            if(stageName!=stage){stage=stageName;route.clear();goalName.clear();lastMove=now;
+                std::fprintf(stderr,"[lab][stage] level=%s stage=%s\n",level.c_str(),stage.c_str());
+                for(auto& st:l->stages)if(st&&st->IsLoaded())std::fprintf(stderr,"[lab][stage assets] %s waypoints=%u instances=%u ladders=%u\n",st->name.c_str(),unsigned(st->waypoints.size()),unsigned(st->instances.size()),unsigned(st->ladders.size()));
+            }
+            if(!havePos||Dist(pos,lastPos)>0.6f){lastPos=pos;lastMove=now;havePos=true;}
+            if(player.IsDead()){action="dead_wait";}
+            else if(player.hasControl){
+                if(!goalName.empty()&&Dist(pos,goal)<1.8f){
+                    targets.insert(goalName);std::fprintf(stderr,"[lab][goal reached] %s\n",goalName.c_str());goalName.clear();route.clear();retries=0;lastMove=now;
+                }
+                if(!goalName.empty()&&now-lastMove>7000000){
+                    std::fprintf(stderr,"[lab][blocked] goal=%s xyz=%.3f,%.3f,%.3f health=%.1f\n",goalName.c_str(),pos.x,pos.y,pos.z,health);
+                    targets.insert(goalName);goalName.clear();route.clear();lastMove=now;++retries;
+                }
+                if(route.empty()||goalName.empty())Choose(*l,pos);
+                if(!route.empty()&&l->camera&&l->camera->sceneCamera){
+                    while(cursor+1<route.size()&&Dist(pos,route[cursor])<1.8f)++cursor;
+                    const auto& q=route[cursor];float dx=q.x-pos.x,dz=q.z-pos.z;
+                    float length=std::sqrt(dx*dx+dz*dz);
+                    if(length>0.01f){
+                        dx/=length;dz/=length;
+                        const auto& C=l->camera->sceneCamera->local.rotate;
+                        NiPoint3 A=ni::MulVector(C,NiPoint3{1,0,0}),B=ni::MulVector(C,NiPoint3{0,0,1});
+                        A.y=B.y=0;ni::Unitize(A);ni::Unitize(B);
+                        float sy=dx*A.x+dz*A.z,sx=dx*B.x+dz*B.z;
+                        pad.thumbLX=s16(std::clamp(sx,-1.f,1.f)*32767);
+                        pad.thumbLY=s16(std::clamp(sy,-1.f,1.f)*32767);
+                    }
+                    action="navigate";
+                    // Xbox action 0x18 is B in this engine, not A.
+                    if(player.OnGround()&&(q.y-pos.y>0.6f||now-lastMove>1800000)){press(1);action="jump_recovery";}
+                    else if(player.lockTarget&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
+                    else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<4.f){press(2);action="test_interaction";}
+                }else {action="no_route";}
+            }else action="script_control";
+            if(havePos&&now-lastMove>45000000 && !app.LevelName()[0])Advance(app,"no_movement");
+            else if(now-sinceLevel>180000000 && !app.LevelName()[0])Advance(app,"level_time_limit");
+        }else if(current!=app.ingame){
+            action="context_wait";press(0);
+            // Leave the normal death sequence alone; once in frontend enter the
+            // next audit level through the original context transition.
+            if(current&&current->name=="Frontend"&&now-lastPlan>1000000){
+                if(Advance(app,"frontend_after_death"))app.RequestContext("Ingame",0);
+                lastPlan=now;
+            }
+        }
+        if(now-lastReport>=1000000){
+            lastReport=now;
+            const char* ctx=current?current->name.c_str():"none";
+            std::fprintf(stderr,"[lab][state] frame=%d level=%s stage=%s context=%s ready=%d xyz=%.3f,%.3f,%.3f health=%.1f lives=%d goal=%s action=%s input=%d,%d,%u,%u,%u,%u,%u\n",app.frame,level.c_str(),stage.c_str(),ctx,int(ready),pos.x,pos.y,pos.z,health,app.lives,goalName.c_str(),action,pad.thumbLX,pad.thumbLY,pad.buttons,pad.analog[0],pad.analog[1],pad.analog[2],pad.analog[3]);
+            if(trace){std::fprintf(trace,"%llu,%d,%s,%s,%s,%d,%.3f,%.3f,%.3f,%.1f,%d,%s,%d,%d,%u,%u,%u,%u,%u,%s\n",(unsigned long long)session,app.frame,level.c_str(),stage.c_str(),ctx,int(ready),pos.x,pos.y,pos.z,health,app.lives,goalName.c_str(),pad.thumbLX,pad.thumbLY,pad.buttons,pad.analog[0],pad.analog[1],pad.analog[2],pad.analog[3],action);std::fflush(trace);}
+        }
+        if(health!=lastHealth||app.lives!=lastLives){
+            std::fprintf(stderr,"[lab][health/lives] frame=%d health=%.1f->%.1f lives=%d->%d\n",app.frame,lastHealth,health,lastLives,app.lives);
+            lastHealth=health;lastLives=app.lives;
+        }
+        return pad;
+    }
+};
+}

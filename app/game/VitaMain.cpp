@@ -2,6 +2,7 @@
 #include "core/Types.h"
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/Diagnostics.h"
+#include "platform/vita/LabPilot.h"
 #include "core/XbeImage.h"
 #include "core/memory/MemoryManager.h"
 #include "core/fs/Vfs.h"
@@ -181,9 +182,11 @@ int Fail(const std::string& s) { std::fprintf(stderr,"BOOT ERROR: %s\n",s.c_str(
 int main() try {
     sceIoMkdir(root,0777);
     sceIoMkdir("ux0:data/futurama/saves",0777);
-    std::freopen("ux0:data/futurama/boot.log","w",stderr);
+    SceIoStat labFlag{};
+    const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
+    std::freopen(labMode?"ux0:data/futurama/lab_boot.log":"ux0:data/futurama/boot.log",labMode?"a":"w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.11; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.12; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
     vita_cpu::Detect();
@@ -220,8 +223,10 @@ int main() try {
     Stage("NiXBoxRenderer construction");
     render::nixbox::NiXBoxRenderer renderer(device);
     Stage("save storage construction");
-    game::app::HostSaveStorage saves(std::filesystem::path("ux0:data/futurama/saves"));
-    saves.readDisc=[&](const std::string& p,std::vector<u8>& out){return vfs.ReadFile(p,out);};
+    std::unique_ptr<game::app::MemorySaveStorage> saves;
+    if(labMode) saves=std::make_unique<game::app::MemorySaveStorage>();
+    else saves=std::make_unique<game::app::HostSaveStorage>(std::filesystem::path("ux0:data/futurama/saves"));
+    saves->readDisc=[&](const std::string& p,std::vector<u8>& out){return vfs.ReadFile(p,out);};
     platform::SdlSoundBackend::Options audioOptions;
     audioOptions.stepStatus=true;
     Stage("SDL sound construction");
@@ -243,7 +248,7 @@ int main() try {
     sv.streamFile=sv.readFile; sv.sound=&sound; sv.movies=&movies;
     sv.readPad=[&](u32 port)->const input::GamepadState*{return port==0?&pad:nullptr;};
     sv.deviceChanges=[](u32& ins,u32& rem){ins=rem=0;return false;};
-    sv.renderer=&renderer;sv.saves=&saves;sv.qpf=SDL_GetPerformanceFrequency();sv.pal=vfs.IsPal();
+    sv.renderer=&renderer;sv.saves=saves.get();sv.qpf=SDL_GetPerformanceFrequency();sv.pal=vfs.IsPal();
     Stage("app font");
     text::CreateAppFont(sv.readFile);
     Stage("App construction");
@@ -254,7 +259,9 @@ int main() try {
     const u64 base=SDL_GetPerformanceCounter();
     app.qpc=0;
     Stage("App::Init");
-    if(!app.Init(nullptr)) return Fail("App::Init failed");
+    std::unique_ptr<vita_lab::Pilot> pilot;
+    if(labMode) pilot=std::make_unique<vita_lab::Pilot>(vfs);
+    if(!app.Init(pilot?pilot->First():nullptr)) return Fail("App::Init failed");
     std::fprintf(stderr,"App::Init completed\n");
     std::vector<s32> dropped;
     LogMemory("App::Init");
@@ -272,6 +279,7 @@ int main() try {
             !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
         text::SetVitaPromptGameplay(playing);
         pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
+        if(pilot)pad=pilot->Drive(app,playing,pad);
         const auto* previous = app.Current();
         vita_diag::Begin(unsigned(f));
         { VD_SCOPE(Frame); if(!app.Frame()) break; }

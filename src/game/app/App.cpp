@@ -240,6 +240,9 @@ void App::SetLevelName(const char* name) {            // orig: 0x000A23D0
 void App::EndLevel(const LevelData& level, const char* next, s32 seconds) {   // orig: 0x000B05C6..0x000B06A7
     LevelRecords& rec = records;                      // App+0xA4 (0x000A25B0)
     const char* name = level.name.c_str();            // S+0xC
+#ifdef FUT_VITA
+    std::fprintf(stderr,"[campaign][actual EndLevel] level=%s next=%s seconds=%d nibblers=%d/%d\n",name,next?next:"-",seconds,level.nibblersPickedUp,level.nibblerCount);
+#endif
     const s32 best = rec.BestTime(name);              // 0x000F3B60 (-1: none)
     if (level.nibblerCount > 0 && level.nibblersPickedUp == level.nibblerCount)   // S+0x190 > 0 (JLE), == S+0x18C
         rec.SetFlag(name, true);                      // 0x000F3B40(S+0xC, 1)

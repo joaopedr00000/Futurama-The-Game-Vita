@@ -1,5 +1,6 @@
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"
+#include "render/nixbox/VitaTriangles.h"
 #include "engine/ni/ScreenCanvas.h"
 #include "render/xd3d/XD3DDevice.h"
 #include <cassert>
@@ -28,6 +29,26 @@ static void Audio() {
     assert(samples[2] == -0x800000 && samples[3] == -0x800000);
     assert(samples[4] == 0x7fffff && samples[5] == 0x7fffff);
     assert(samples[6] == 0 && samples.back() == 12345);
+}
+
+static void Geometry() {
+    using render::nixbox::VitaTriangles;
+    std::vector<u16> out;
+    const u16 strips[]={0,1,2,3,4, 5,6,7,8};
+    const u16 lengths[]={5,4};
+    assert(!VitaTriangles(strips,lengths,9,out));
+    assert((out==std::vector<u16>{0,1,2,2,1,3,2,3,4,5,6,7,7,6,8}));
+    const u16 degenerate[]={0,1,1,2,3,4};
+    const u16 six[]={6};
+    assert(!VitaTriangles(degenerate,six,5,out));
+    assert((out==std::vector<u16>{1,2,3,3,2,4}));
+    const u16 list[]={3,4,5,0,1,2,0,2,0};
+    assert(VitaTriangles(list,{},5,out)==1);
+    assert((out==std::vector<u16>{0,1,2}));
+    assert(VitaTriangles(degenerate,lengths,5,out)==1);
+    const u16 shortStrips[]={0,1,2,3};
+    assert(!VitaTriangles(degenerate,shortStrips,5,out));
+    assert((out==std::vector<u16>{2,3,4}));
 }
 
 static void Graphics() {
@@ -63,6 +84,7 @@ static void Graphics() {
 
 int main() {
     Audio();
+    Geometry();
     Graphics();
-    std::puts("Vita mixer, HUD and texture lifetime checks passed");
+    std::puts("Vita mixer, geometry, HUD and texture lifetime checks passed");
 }

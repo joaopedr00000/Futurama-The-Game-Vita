@@ -134,7 +134,7 @@ Have fun!
 
 ## PS Vita experimental port
 
-**Status: 00.06 — experimental, not yet gameplay-validated.** The desktop port's frame-perfect validation does not apply to the Vita backend. The game logic is compiled directly to ARMv7-A/Cortex-A9; there is no Xbox CPU emulator or virtual machine.
+**Status: 00.07 — experimental. Level1-1 gameplay reached on 00.06.** The desktop port's frame-perfect validation does not apply to the Vita backend. The game logic is compiled directly to ARMv7-A/Cortex-A9; there is no Xbox CPU emulator or virtual machine.
 
 See [Vita build and game data instructions](docs/VITA.md) for technical details, build commands and test procedures.
 
@@ -172,7 +172,7 @@ These are engineering targets, **not verified achievements**.
 | VMEM | 112 MiB budget; sampled pool use is logged, full peak and allocation limits not certified. |
 | CPU cores | Four-core scheduling via [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) remains unimplemented. Current system-wide core counters do not prove title-specific utilization or fourth-core access. |
 | ARM NEON/VFP | Compiler tuning enabled; targeted SIMD optimization and before/after benchmarks still needed. |
-| Shaders | Original pixel shader, multi-stage texturing and default camera fidelity remain incomplete. |
+| Shaders | Original pixel shader and default camera fidelity remain incomplete. Two texture stages are supported for common material combinations. |
 | Audio | Below 1 ms of audio work per rendered frame; new mixer not yet measured on hardware. |
 | Frame rate | Locked 30 FPS target (33.33 ms/frame); sustained gameplay performance unverified. |
 | Hardware testing | Menu, level loading, player control, camera, physics, interactions, saves, pause/resume, audio and full playthrough must be verified. |
@@ -184,3 +184,6 @@ Retail build 00.04 mounted the extracted assets, completed `App::Init` and conti
 Keep diagnostic results and known limitations documented here and in [docs/VITA.md](docs/VITA.md). Use [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), [psp2-tooling](https://github.com/Grarak/psp2-tooling) and [vita-agent-use](https://github.com/shoui520/vita-agent-use) for applicable build and device validation. The hardware bridge is not currently connected. [vkvita](https://github.com/DrDecki/vkvita) is not used: the source is a D3D8-style renderer, not Vulkan or SDL3 GPU. No stable Vita release should be claimed until real gameplay is validated.
 
 [00.06](docs/VITA.md#build-0006--level1-1-texture-upload) addresses a 00.05 retail crash during compressed texture allocation after the first Level1-1 movie was skipped. It also vectorizes the positional audio filter and fixes CPU mask reporting. Retail verification remains pending.
+
+
+[00.07](docs/VITA.md#build-0007) addresses stretched triangles and missing or dark surfaces reported during Level1-1. The 00.06 retail log reached 38.40 seconds of active play. Visual comparison and sustained performance on 00.07 remain unverified.

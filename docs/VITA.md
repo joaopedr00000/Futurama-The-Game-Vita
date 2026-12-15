@@ -1,6 +1,6 @@
 # PS Vita native experimental port
 
-The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App and voice processor. Since 00.05 the Vita uses SceAvPlayer for optional MP4 movies. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (single texture stage, approximate material colors, lighting/fog/stencil, no proof of gameplay); this is not a stable release.
+The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App and voice processor. Since 00.05 the Vita uses SceAvPlayer for optional MP4 movies. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (partial two-stage texturing and approximate lighting, fog and stencil); this is not a stable release.
 
 ## Build
 
@@ -14,7 +14,7 @@ Use your own original Xbox NTSC-U or PAL disc, not PS2. Copy the image to `ux0:d
 
 ## Validation status
 
-Retail boot logs are available through 00.04. Gameplay remains unverified. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
+Retail boot logs are available through 00.04. The 00.06 retail log confirms entry into Level1-1. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
 
 ## Memory budget
 
@@ -75,3 +75,14 @@ Both 00.05 logs end after skipping 1-1-01-NTSC.mp4. Both dumps report main-threa
 The [vitaGL upload implementation](https://github.com/Rinnegatamante/vitaGL/blob/master/source/utils/gpu_utils.c) can reallocate compressed storage as additional mip levels arrive. Vita now decodes and uploads only the base level used by GL_LINEAR, validates sizes, and waits for the GXM transfer before releasing the temporary source. Single rows or columns of compressed blocks with a dimension below four pixels use a direct copy. Synchronization can increase initial upload time. Check first entry and re-entry into the level with the original menu flow.
 
 The last 00.05 samples showed about 18 ms per 512 audio frames at 48 kHz, exceeding their 10.67 ms playback interval. The 31-tap positional filter now uses integer NEON multiply-accumulates with mirrored sample history. Isolated ARM comparisons matched 2,048 scalar results. Actual callback time and stability need a console run. CPU activity sampling now checks mask bits 16 through 19 as observed on firmware 3.60.
+
+## Build 00.07
+
+The 00.06 retail log reached ready=1 and player=1 with play_s advancing to 38.40. The photo shows dark areas on the floor. The log does not identify which individual draws caused the reported stretching or missing walls.
+
+* Build a separate triangle list per mesh at upload. Restart winding at each strip, retain parity across degenerate triangles, check local vertex bounds and apply the shared buffer offset once. The first eight invalid uploads report mesh index validation in boot.log. Separate meshes and passes retain their original order.
+* Use the Xbox screen-space offset and 0.53125 physical pixel bias for both transformed and projected vertices. Apply depth bias for coplanar surfaces when requested. Use the computed vertex range for indexed draws.
+* Honor vertex emission, ambient and diffuse source selection, normal normalization, light attenuation and up to eight lights. Calculate ambient plus emission directly for meshes without active lights or normals. Use camera-space position or normal projection for first-stage COUNT2 effects. The second sampler handles ordinary mesh coordinates for detail, dark, glow and decal maps. Generated secondary coordinates and arbitrary Xbox pixel shaders remain outside this approximation.
+* With the [vitaGL vertex pool](https://github.com/Rinnegatamante/vitaGL/blob/master/source/vgl.c) set to 36 MiB, only 64 KiB of each frame's pool is reserved for immediate mode. The additional 4 MiB comes from the existing vitaGL RAM budget. Enabling a second sampler adds texture reads and can affect frame time.
+
+For a retail comparison, enter Level1-1 from the menu and rotate the camera near the yellow railings. Check the floor, both sides of doorways, character outlines and HUD, then pause and resume. Compare the same viewpoint with the previous build and save boot.log before restarting.

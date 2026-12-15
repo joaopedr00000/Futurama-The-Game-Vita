@@ -211,7 +211,7 @@ if(FUT_VITA)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.06 NAME "Futurama Vita (30 FPS test)")
+        VERSION 00.07 NAME "Futurama Vita (30 FPS test)")
     return()
 endif()
 

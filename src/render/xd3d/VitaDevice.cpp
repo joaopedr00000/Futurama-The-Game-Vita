@@ -98,9 +98,10 @@ struct D3D11Device::Impl {
     // Tight arrays avoid redundant copies and overreading the final vertex.
     std::vector<std::array<float,4>> positions, colors;
     std::vector<std::array<float,3>> normals;
-    std::vector<std::array<float,2>> uv;
+    std::vector<std::array<float,2>> uv, uv1;
     std::vector<u16> indices;
     std::vector<u8> rgba;
+    unsigned enabledLights=0;
     bool ready=false;
     Resource* screen=nullptr;
     // Offscreen targets keep their own dimensions. Mapping edges independently
@@ -224,9 +225,12 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->screen=backBuffer();
     // Default vglInit requests 4x MSAA. Avoid that fill/VRAM overhead on the boot build.
     // The return value indicates resolution fallback, NOT success.
-    // Leave the physically contiguous pool to SceAvPlayer's decoded surfaces.
+    // The immediate-mode pool is reserved inside the per-frame vertex pool.
+    // Only the four-vertex movie quad uses glBegin. Leave room for world meshes.
     constexpr int MiB = 1024 * 1024;
-    const GLboolean fallback=vglInitWithCustomThreshold(8*MiB,w,h,32*MiB,4*MiB,32*MiB,0x7FFFFFFF,SCE_GXM_MULTISAMPLE_NONE);
+    vglSetCircularPoolSize(36*MiB);
+    // Leave the physically contiguous pool to SceAvPlayer's decoded surfaces.
+    const GLboolean fallback=vglInitWithCustomThreshold(64*1024,w,h,32*MiB,4*MiB,32*MiB,0x7FFFFFFF,SCE_GXM_MULTISAMPLE_NONE);
     if(fallback) { error="vitaGL display resolution fallback"; return false; }
     if(!vglMemTotal(VGL_MEM_VRAM) && !vglMemTotal(VGL_MEM_RAM)) {
         error="vitaGL returned no usable memory pools"; return false;
@@ -286,15 +290,39 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(list){lo=~u64(0);hi=0;for(u32 i=0;i<count;i++){lo=std::min(lo,u64(list[i])+baseVertex);hi=std::max(hi,u64(list[i])+baseVertex);}}
     if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536)return;
     const u32 n=u32(hi-lo+1);
-    const bool lit=!rhw&&hasN&&renderState[RS_LIGHTING];
+    if (!viewport.Width || !viewport.Height) return;
+    const bool lighting=!rhw && renderState[RS_LIGHTING] && materialSet;
+    const bool lit=lighting && hasN && !activeLights.empty();
+    const bool cv=hasD && renderState[RS_COLORVERTEX];
+    const bool vertexEmission=cv && renderState[RS_EMISSIVEMATERIALSOURCE]==1;
+    const bool vertexAmbient=cv && renderState[RS_AMBIENTMATERIALSOURCE]==1;
+    const bool vertexDiffuse=cv && renderState[RS_DIFFUSEMATERIALSOURCE]==1;
+    float ambient[4]; Color(renderState[RS_AMBIENT],ambient);
+    // D3D8's half-pixel and 1/32 edge bias, in logical coordinates.
+    const auto* surface=renderTarget && renderTarget->parent ? renderTarget->parent : renderTarget;
+    const float dx=screenSpaceOffset[0]+0.53125f*(surface==d.screen ? float(surface->width)/d.width : 1.f);
+    const float dy=screenSpaceOffset[1]+0.53125f*(surface==d.screen ? float(surface->height)/d.height : 1.f);
     d.positions.resize(n);
     d.colors.resize(n);
     if(lit) d.normals.resize(n);
+    const auto* ts1=textureState[1];
+    const u32 op1=ts1[TSS_COLOROP], set1=ts1[TSS_TEXCOORDINDEX];
+    // Use a second fixed-function sampler for mesh UVs. Generated projectors
+    // must not use an unrelated base UV set as a substitute.
+    const bool second=tc && textures[0] && textures[1] && set1<tc &&
+        !ts1[TSS_TEXTURETRANSFORMFLAGS] && textureState[0][TSS_COLOROP]!=1 &&
+        (op1==2 || op1==4 || op1==5 || op1==7 || op1==14);
     if(tc) d.uv.resize(n);
+    if(second) d.uv1.resize(n);
     const u32 stage=tc ? std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1) : 0;
     const bool video=tc && textures[0] && textures[0]->format==0x24;
     const float uScale=video ? 1.f/std::max(1u,textures[0]->width) : 1.f;
     const float vScale=video ? 1.f/std::max(1u,textures[0]->height) : 1.f;
+    u32 uvOffset1=0;
+    if(second) for(u32 t=0;t<set1;++t) uvOffset1+=dims[t]*4;
+    const u32 generated=textureState[0][TSS_TEXCOORDINDEX]>>16;
+    const bool projected=tc && !rhw && (generated==2 || (generated==1 && hasN))
+                            && textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
     for(u32 i=0;i<n;++i){
@@ -304,21 +332,51 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         std::memcpy(pos,p,rhw?16:12);p+=rhw?16:12;
         if(!rhw)pos[3]=1;
         if(fvf&32)p+=4;
+        const u8* normal=p;
         if(hasN){if(lit) std::memcpy(d.normals[i].data(),p,12);p+=12;}
         if(hasD){u32 a;std::memcpy(&a,p,4);Color(a,color);p+=4;}
-        else if(materialSet)std::memcpy(color,material.diffuse,16);
         else std::fill(color,color+4,1.0f);
+        // Without directional/point lights the Xbox still adds emission and
+        // global ambient. Avoid a normal-dependent lighting shader for this case.
+        if (lighting && !lit) {
+            for (int c=0;c<3;++c) {
+                const float e=vertexEmission ? color[c] : material.emissive[c];
+                const float a=vertexAmbient ? color[c] : material.ambient[c];
+                color[c]=std::clamp(e+ambient[c]*a,0.f,1.f);
+            }
+            if (!vertexDiffuse) color[3]=material.diffuse[3];
+        }
         if(hasS)p+=4;
         if(tc){
             auto* uv=d.uv[i].data();
             if(dims[stage]==1) uv[1]=0;
             std::memcpy(uv,p+uvOffset,4*std::min(2u,dims[stage]));
+            if(projected) {
+                float v[4]={pos[0],pos[1],pos[2],1};
+                if(generated==1){std::memcpy(v,normal,12);v[3]=0;}
+                for(u32 transform : {TS_WORLD,TS_VIEW}) {
+                    const auto& m=transforms[transform].m;
+                    const float x=v[0],y=v[1],z=v[2];
+                    for(int c=0;c<3;++c) v[c]=x*m[0][c]+y*m[1][c]+z*m[2][c]+v[3]*m[3][c];
+                }
+                if(generated==1 && renderState[RS_NORMALIZENORMALS]) {
+                    const float len=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+                    if(len>0) for(int c=0;c<3;++c)v[c]/=len;
+                }
+                const auto& m=transforms[TS_TEXTURE0].m;
+                for(int c=0;c<2;++c) uv[c]=v[0]*m[0][c]+v[1]*m[1][c]+v[2]*m[2][c]+m[3][c];
+            }
+            if(second) {
+                auto& secondUV=d.uv1[i];
+                secondUV[1]=0;
+                std::memcpy(secondUV.data(),p+uvOffset1,4*std::min(2u,dims[set1]));
+            }
             if(video){uv[0]*=uScale;uv[1]*=vScale;}
         }
         if(rhw){
             const float w=pos[3]!=0?1/pos[3]:1;
-            pos[0]=(2*(pos[0]-viewport.X)/std::max(1u,viewport.Width)-1)*w;
-            pos[1]=(1-2*(pos[1]-viewport.Y)/std::max(1u,viewport.Height))*w;
+            pos[0]=(2*(pos[0]+dx-viewport.X)/std::max(1u,viewport.Width)-1)*w;
+            pos[1]=(1-2*(pos[1]+dy-viewport.Y)/std::max(1u,viewport.Height))*w;
             pos[2]=(2*pos[2]-1)*w;pos[3]=w;
         }
     }
@@ -337,7 +395,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     // Create texture objects before binding the destination (FBO creation changes current target).
     glActiveTexture(GL_TEXTURE0);
-    GLuint tex=d.GetTexture(textures[0]);
+    GLuint tex=tc && textureState[0][TSS_COLOROP]!=1 ? d.GetTexture(textures[0]) : 0;
+    GLuint tex1=tex && second ? d.GetTexture(textures[1]) : 0;
     auto* target=d.Bind(renderTarget);if(!target)return;
     const auto vp=d.Rect(target,{s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),
                                   s32(viewport.Y+viewport.Height)});
@@ -345,6 +404,9 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glDepthRangef(viewport.MinZ,viewport.MaxZ);
     auto* rs=renderState;
     Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);glDepthFunc(Compare(rs[RS_ZFUNC]));
+    const bool bias=!rhw && rs[RS_SOLIDOFFSETENABLE];
+    Enable(GL_POLYGON_OFFSET_FILL,bias);
+    if (bias) glPolygonOffset(AsFloat(rs[RS_POLYGONOFFSETZSLOPESCALE]), AsFloat(rs[RS_POLYGONOFFSETZOFFSET]));
     Enable(GL_BLEND,rs[RS_ALPHABLENDENABLE]);glBlendFunc(Blend(rs[RS_SRCBLEND]),Blend(rs[RS_DESTBLEND]));
     Enable(GL_ALPHA_TEST,rs[RS_ALPHATESTENABLE]);glAlphaFunc(Compare(rs[RS_ALPHAFUNC]),float(rs[RS_ALPHAREF]&255)/255);
     Enable(GL_CULL_FACE,rs[RS_CULLMODE]==0x900||rs[RS_CULLMODE]==0x901);
@@ -357,34 +419,51 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glColorMask((cw&0x10000)!=0,(cw&0x100)!=0,(cw&1)!=0,(cw&0x1000000)!=0);
     glMatrixMode(GL_PROJECTION);glLoadIdentity();
     if(!rhw){D3DMATRIX z{};z.m[0][0]=z.m[1][1]=z.m[3][3]=1;z.m[2][2]=2;z.m[3][2]=-1;
+        z.m[3][0]=2*dx/viewport.Width;
+        z.m[3][1]=-2*dy/viewport.Height;
         glLoadMatrixf(&z.m[0][0]);glMultMatrixf(&transforms[TS_PROJECTION].m[0][0]);}
     glMatrixMode(GL_MODELVIEW);glLoadIdentity();
     if(!rhw){glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);glMultMatrixf(&transforms[TS_WORLD].m[0][0]);}
     // Fixed-function approximation of the original material and world-space light state.
     Enable(GL_LIGHTING,lit);
     if(lit){
-        float ambient[4];Color(rs[RS_AMBIENT],ambient);
+        // Stop tracking before updating constants. Otherwise vitaGL ignores
+        // material writes to properties tracked by the previous mesh.
+        glDisable(GL_COLOR_MATERIAL);
+        Enable(GL_NORMALIZE,rs[RS_NORMALIZENORMALS]);
+        const float black[4]={0,0,0,1};
         glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);
         glMaterialfv(GL_FRONT_AND_BACK,GL_DIFFUSE,material.diffuse);
         glMaterialfv(GL_FRONT_AND_BACK,GL_AMBIENT,material.ambient);
         glMaterialfv(GL_FRONT_AND_BACK,GL_EMISSION,material.emissive);
-        glMaterialfv(GL_FRONT_AND_BACK,GL_SPECULAR,material.specular);
+        glMaterialfv(GL_FRONT_AND_BACK,GL_SPECULAR,rs[RS_SPECULARENABLE]?material.specular:black);
         glMaterialf(GL_FRONT_AND_BACK,GL_SHININESS,std::clamp(material.power,0.0f,128.0f));
-        Enable(GL_COLOR_MATERIAL,hasD&&rs[RS_COLORVERTEX]);
+        if (vertexEmission || vertexAmbient || vertexDiffuse) {
+            glColorMaterial(GL_FRONT_AND_BACK,vertexEmission ? GL_EMISSION :
+                vertexAmbient && vertexDiffuse ? GL_AMBIENT_AND_DIFFUSE : vertexAmbient ? GL_AMBIENT : GL_DIFFUSE);
+            glEnable(GL_COLOR_MATERIAL);
+        }
         // GL light positions are transformed at upload. Use view only, not the object's world matrix.
         glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);
         u32 k=0;
         for(u32 index:activeLights){
-            if(k==4)break;
+            if(k==8)break;
             const auto& l=lights.at(index);
             const GLenum slot=GL_LIGHT0+k++;
             float p[4]={l.position[0],l.position[1],l.position[2],1};
             if(l.type==3){p[0]=-l.direction[0];p[1]=-l.direction[1];p[2]=-l.direction[2];p[3]=0;}
             glLightfv(slot,GL_POSITION,p);glLightfv(slot,GL_DIFFUSE,l.diffuse);
             glLightfv(slot,GL_AMBIENT,l.ambient);glLightfv(slot,GL_SPECULAR,l.specular);
+            const bool point=l.type!=3 && (l.attenuation0 || l.attenuation1 || l.attenuation2);
+            const float attenuation[]={point ? l.attenuation0 : 1.f,point ? l.attenuation1 : 0.f,
+                                       point ? l.attenuation2 : 0.f};
+            glLightfv(slot,GL_CONSTANT_ATTENUATION,attenuation);
+            glLightfv(slot,GL_LINEAR_ATTENUATION,attenuation+1);
+            glLightfv(slot,GL_QUADRATIC_ATTENUATION,attenuation+2);
             glEnable(slot);
         }
-        for(;k<4;++k)glDisable(GL_LIGHT0+k);
+        for(unsigned old=k;old<d.enabledLights;++old)glDisable(GL_LIGHT0+old);
+        d.enabledLights=k;
         glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
         glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,0,d.normals.data());
     }
@@ -408,9 +487,43 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2,GL_FLOAT,0,d.uv.data());
     }
-    if(!d.indices.empty()) glDrawElements(mode,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
-    else if(list) glDrawElements(mode,count,GL_UNSIGNED_SHORT,list);
+    if(tex1) {
+        glActiveTexture(GL_TEXTURE1);
+        glClientActiveTexture(GL_TEXTURE1);
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D,tex1);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(ts1[TSS_ADDRESSU]));
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(ts1[TSS_ADDRESSV]));
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_COMBINE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_RGB,op1==7 ? GL_ADD : op1==14 ? GL_INTERPOLATE :
+                  op1==2 ? GL_REPLACE : GL_MODULATE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_RGB_SCALE,op1==5 ? 2 : 1);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SRC0_RGB,GL_TEXTURE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SRC1_RGB,GL_PREVIOUS);
+        if(op1==14) {
+            glTexEnvi(GL_TEXTURE_ENV,GL_SRC2_RGB,GL_TEXTURE);
+            glTexEnvi(GL_TEXTURE_ENV,GL_OPERAND2_RGB,GL_SRC_ALPHA);
+        }
+        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_ALPHA,ts1[TSS_ALPHAOP]==4 ? GL_MODULATE : GL_REPLACE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SRC0_ALPHA,ts1[TSS_ALPHAOP]==3 ? GL_PREVIOUS : GL_TEXTURE);
+        glTexEnvi(GL_TEXTURE_ENV,GL_SRC1_ALPHA,GL_PREVIOUS);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2,GL_FLOAT,0,d.uv1.data());
+        glActiveTexture(GL_TEXTURE0);
+        glClientActiveTexture(GL_TEXTURE0);
+    }
+    if(!d.indices.empty()) glDrawRangeElements(mode,0,n-1,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
+    else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,list);
     else glDrawArrays(mode,0,count);
+    if(tex1) {
+        glActiveTexture(GL_TEXTURE1);
+        glClientActiveTexture(GL_TEXTURE1);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D,0);
+        glActiveTexture(GL_TEXTURE0);
+        glClientActiveTexture(GL_TEXTURE0);
+    }
     if(tex&&tc)glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     if(lit)glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_VERTEX_ARRAY);++draws_;

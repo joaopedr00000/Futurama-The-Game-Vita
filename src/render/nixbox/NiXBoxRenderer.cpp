@@ -2,6 +2,9 @@
 // F() = a float store).
 #include "render/nixbox/NiXBoxRenderer.h"
 
+#ifdef FUT_VITA
+#include "render/nixbox/VitaTriangles.h"
+#endif
 #include "core/CrtQsort.h"
 #include "engine/ni/NiCull.h"
 #include "engine/ni/NiObjects.h"
@@ -29,6 +32,37 @@ void NotPorted(const char* what) {
 
 // orig: _ftol 0x00167110 (truncation toward zero)
 u32 Ftol(double v) { return static_cast<u32>(static_cast<s32>(v)); }
+
+#ifdef FUT_VITA
+// Convert at upload time. Retain one list for all strips belonging to the
+// same mesh, without merging render states, transforms or material passes.
+Resource* VitaMeshBuffer(XD3DDevice& device, NiGeometryBufferData& rd) {
+    std::vector<u16> triangles;
+    unsigned bad = 0;
+    if (auto* shape = dynamic_cast<const ni::NiTriShapeData*>(rd.data)) {
+        const size_t requested = size_t(rd.primitiveCount) * 3;
+        const auto list = std::span(shape->triangleList);
+        bad = VitaTriangles(list.first(std::min(requested, list.size())), {}, rd.vertexCount, triangles);
+        bad += requested > list.size();
+    } else if (auto* strips = dynamic_cast<const ni::NiTriStripsData*>(rd.data)) {
+        if (rd.stripCount && rd.stripCount <= strips->stripLengths.size())
+            bad = VitaTriangles(strips->stripLists, std::span(strips->stripLengths).first(rd.stripCount),
+                                rd.vertexCount, triangles);
+        else ++bad;
+    }
+    if (bad) {
+        static unsigned reports = 0;
+        if (reports++ < 8)
+            std::fprintf(stderr, "[CPU-bound][mesh index validation] rejected=%u vertices=%u\n", bad, rd.vertexCount);
+    }
+    rd.indexCount = u32(triangles.size());
+    rd.ibSize = rd.indexCount * sizeof(u16);
+    Resource* ib = rd.ib ? rd.ib : device.CreateIndexBuffer2(rd.ibSize);
+    ib->data.resize(rd.ibSize);
+    if (rd.ibSize) std::memcpy(ib->data.data(), triangles.data(), rd.ibSize);
+    return ib;
+}
+#endif
 
 // (H) the index count of n primitives: u32 pairs {multiplier, addend} per D3DPRIMITIVETYPE at 0x00293A38.
 constexpr u32 kPrimitiveIndices[11][2] = {{0, 0}, {1, 0}, {2, 0}, {1, 1}, {1, 1}, {3, 0},
@@ -664,6 +698,11 @@ void NiXBoxRenderer::QueuePack(ni::NiGeometryData& data, bool isStatic) {   // o
 }
 
 void NiXBoxRenderer::PackPending() {                  // orig: 0x00148390
+#ifdef FUT_VITA
+    auto indices = [&](NiGeometryBufferData& rd) {
+        if (rd.hasIndices) rd.ib = VitaMeshBuffer(d3d_, rd);
+    };
+#else
     auto indexCount = [](const NiGeometryBufferData& rd) {
         u32 n = 0;
         if (const u16* lengths = rd.StripLengths()) {
@@ -682,6 +721,7 @@ void NiXBoxRenderer::PackPending() {                  // orig: 0x00148390
             rd.indexCount = n;
         }
     };
+#endif
     for (auto& bucket : pending_) {
         for (PendingKey& k : bucket) {                // (bucket order, each chain from its head)
             if (k.key == 0) {                         // buffers of their own: each packed (and locked) alone
@@ -710,11 +750,18 @@ void NiXBoxRenderer::PackPending() {                  // orig: 0x00148390
             // 0x00157990: Lock2(vb, flags) + lo; each record's destination is that plus its chip's offset (H: the
             // start is added twice, so records land `lo` bytes late when the lowest chip is not at offset 0)
             u8* base = d3d_.Lock2(last->vb, last->lockFlags);
+#ifndef FUT_VITA
             if (lo) NotPorted("NiXBoxRenderer::PackPending: a block packed from a chip past its start");
+#endif
             for (PendingPack& p : k.packs) {
                 auto* rd = static_cast<NiGeometryBufferData*>(p.data->rendererData.get());
                 if (!rd) continue;
+#ifdef FUT_VITA
+                // Lock2 already returns the start of the entire buffer.
+                const size_t at = p.chip->offset;
+#else
                 const size_t at = size_t(lo) + p.chip->offset;
+#endif
                 const size_t need = size_t(rd->vertexCount) * rd->stride;
                 if (base && at + need <= last->vb->data.size())   // (UB-avoiding: the original writes past the buffer)
                     PackVertices(d3d_, vbFrame_, *p.data, nullptr, true, p.chip, base + at);
@@ -942,6 +989,12 @@ void NiXBoxRenderer::DrawGeometry(ni::NiGeometryData* data, ni::NiSkinInstance* 
             // (!(f & 0x1000000): the shader's +0x30 callback or 0x00159FC0, the pipeline's vf04: none / no-op)
             const u32* k = kPrimitiveIndices[rd.primitive < 11 ? rd.primitive : 0];
             if (rd.ib) {
+#ifdef FUT_VITA
+                if (rd.hasIndices) {
+                    if (rd.indexCount) d3d_.DrawIndexedVertices(PT_TRIANGLELIST, rd.indexCount, d3d_.indexData);
+                    continue;
+                }
+#endif
                 u32 at = 0;
                 const u16* lengths = rd.StripLengths();
                 for (u32 i = 0; i < rd.stripCount; ++i) {
@@ -970,13 +1023,19 @@ bool NiXBoxRenderer::UpdateBuffers(NiGeometryBufferData& rd, ni::NiGeometryData&
                               ? static_cast<const ni::NiTriBasedGeomData&>(data).triangleCount : 0u;   // vf3C
     const u32 n = rd.primitive == PT_TRIANGLELIST ? triangles * 3 : rd.primitiveCount + rd.stripCount * 2;
     rd.vertexCount = count;                           // +0x14
+#ifndef FUT_VITA
     rd.indexCount = n;                                // +0x1C
+#endif
     rd.primitiveCount = triangles & 0xFFFF;           // +0x30
     if (!rd.chip) {
         rd.flags = 0;
         rd.baseVertex = 0;
         rd.chip = PackVertices(d3d_, vbFrame_, data, skin, true, nullptr, nullptr);   // 0x00157C90(.., 1, 0, 0)
+#ifdef FUT_VITA
+        if (rd.hasIndices) rd.ib = VitaMeshBuffer(d3d_, rd);
+#else
         if (idx) rd.ib = CreateIndexBuffer(d3d_, idx, n, nullptr, rd.ibSize);
+#endif
     } else {
         NiVBChip* chip = nullptr;
         Resource* ib = nullptr;
@@ -989,7 +1048,11 @@ bool NiXBoxRenderer::UpdateBuffers(NiGeometryBufferData& rd, ni::NiGeometryData&
             else isNew = false;
         }
         if (pack) chip = PackVertices(d3d_, vbFrame_, data, skin, isNew, rd.chip, nullptr);
+#ifdef FUT_VITA
+        if (!ib && rd.hasIndices) ib = VitaMeshBuffer(d3d_, rd);
+#else
         if (!ib && idx) ib = CreateIndexBuffer(d3d_, idx, n, rd.ib, rd.ibSize);
+#endif
         if (rd.chip != chip) {                        // 0x0015C240: the group's vf24, then the new chip
             if (rd.group) rd.group->FreeChip(rd);
             rd.chip = chip;

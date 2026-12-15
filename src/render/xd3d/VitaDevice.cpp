@@ -187,6 +187,8 @@ D3D11Device::D3D11Device():impl_(std::make_unique<Impl>()){}
 D3D11Device::~D3D11Device()=default;
 bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string&) {
     impl_->width=w;impl_->height=h;vglInit(8*1024*1024);
+    // The main loop paces 30 FPS; allow the display callback to synchronize each buffer.
+    vglWaitVblankStart(GL_TRUE);
     impl_->ready=true;return true;
 }
 void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;}

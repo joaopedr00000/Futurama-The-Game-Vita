@@ -19,3 +19,7 @@ No Vita3K or physical Vita execution has been performed. A successful CI compile
 ## Memory budget
 
 The VPK requests ATTRIBUTE2=12 (+109 MiB, 365 MiB USER_RW total). Newlib heap: 224 MiB (previously 160), including the 64 MiB internal game heap (previously 38). The remaining nominal USER_RW budget is reserved for native libraries, GPU allocations, threads and OS overhead. Actual free memory is logged at boot. No extra kernel plugin is required. Reinstall the VPK to apply the new SFO.
+
+## Build 00.02: 30 FPS test
+
+The render loop is capped at 30 FPS using a monotonic clock and thread sleeps. Original fixed-step simulation remains untouched; slow frames are logged rather than hidden. DMR (optional, tested upstream on 3.65) is requested for +16 MiB over the 365 MiB SFO budget, without killing mini apps. If rejected, the 224 MiB heap remains unchanged. CPU/GPU clocks are read and logged, never set by this build. Use 500/222 MHz only if you choose to overclock externally. Sampled heap usage and free RAM/CDRAM are logged every two seconds; actual total budget, peak VRAM, per-core usage, GPU and audio callback times are not yet certified. No plugin installation or new thread affinity changes. Renderer stays at the existing 640x480 canvas, 960x544 output. See https://github.com/GrapheneCt/DMR and https://github.com/GrapheneCt/CapUnlocker.

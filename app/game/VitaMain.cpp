@@ -18,11 +18,49 @@
 #include <cstdio>
 #include <filesystem>
 #include <vector>
+#include <cstdint>
+#include <malloc.h>
+
+// VitaSDK exports the SceAppMgr stub; the public header omits this function.
+extern "C" int sceAppMgrGrowMemory(SceSize size, int killMiniApps);
 
 extern "C" { unsigned int _newlib_heap_size_user = 224 * 1024 * 1024; }
 using namespace fut;
 namespace {
 constexpr const char* root = "ux0:data/futurama";
+constexpr u64 kFrameUs = 1000000 / 30;
+constexpr u64 kRamBudget = 381ull * 1024 * 1024;
+constexpr u64 kVmemBudget = 112ull * 1024 * 1024;
+// Monotonic wall clock; the engine retains its own original fixed simulation step.
+u64 NowUs() { return sceKernelGetProcessTimeWide(); }
+void WaitUntil(u64 deadline) {
+    while (true) {
+        const u64 now = NowUs();
+        if (now >= deadline) return;
+        const u64 left = deadline - now;
+        // Sleep instead of spending a full core on a spin loop.
+        sceKernelDelayThread(static_cast<unsigned int>(left > 2000 ? left - 500 : left));
+    }
+}
+void LogMemory(const char* phase) {
+    static u64 peakHeap = 0;
+    const auto heap = mallinfo();
+    const u64 used = static_cast<unsigned int>(heap.uordblks);
+    peakHeap = std::max(peakHeap, used);
+    SceKernelFreeMemorySizeInfo info{};
+    info.size = sizeof(info);
+    const int ret = sceKernelGetFreeMemorySize(&info);
+    if (ret >= 0)
+        std::fprintf(stderr, "[RAM-bound][sample; pressure not established] %s heap_used=%llu KiB heap_sample_peak=%llu KiB USER_RW_free=%u KiB PHYCONT_free=%u KiB target=%llu MiB\n",
+            phase, (unsigned long long)(used/1024), (unsigned long long)(peakHeap/1024),
+            unsigned(info.size_user/1024), unsigned(info.size_phycont/1024), (unsigned long long)(kRamBudget/1048576));
+    else
+        std::fprintf(stderr, "[RAM-bound][unknown] %s free-memory query failed=0x%08X\n", phase, unsigned(ret));
+    if (ret >= 0)
+        std::fprintf(stderr, "[VMEM-bound][sample; pressure not established] %s CDRAM_free=%u KiB allocation_target=%llu MiB\n",
+            phase, unsigned(info.size_cdram/1024), (unsigned long long)(kVmemBudget/1048576));
+}
+
 input::GamepadState ReadPad() {
     SceCtrlData p{};
     input::GamepadState s{};
@@ -53,16 +91,15 @@ int main() {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM boot; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.02; target 30 FPS; newlib heap 224 MiB\n");
+    // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
+    const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
+    std::fprintf(stderr,"[RAM-bound][budget request; pressure not established] DMR +16 MiB result=0x%08X; 381 MiB is a target, not a measured total\n",unsigned(grow));
     mem::SetHeapSize(64u * 1024 * 1024);
-    SceKernelFreeMemorySizeInfo memInfo{};
-    memInfo.size=sizeof(memInfo);
-    if(sceKernelGetFreeMemorySize(&memInfo)>=0)
-        std::fprintf(stderr,"Free system memory after startup: USER_RW=%u KiB, CDRAM=%u KiB, PHYCONT=%u KiB\n",
-            unsigned(memInfo.size_user/1024),unsigned(memInfo.size_cdram/1024),unsigned(memInfo.size_phycont/1024));
-    scePowerSetArmClockFrequency(444);
-    scePowerSetBusClockFrequency(166);
-    scePowerSetGpuClockFrequency(222);
+    LogMemory("startup");
+    std::fprintf(stderr,"[CPU-bound][configuration; bottleneck unknown] CPU=%d MHz BUS=%d MHz target CPU=500 MHz; clocks are user-controlled\n",
+        scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency());
+    std::fprintf(stderr,"[GPU-bound][configuration; bottleneck unknown] GPU=%d MHz target GPU=222 MHz\n",scePowerGetGpuClockFrequency());
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     fs::Vfs vfs;
     std::string error;
@@ -108,11 +145,36 @@ int main() {
     if(!app.Init(nullptr)) return Fail("App::Init failed");
     std::fprintf(stderr,"App::Init completed\n");
     std::vector<s32> dropped;
+    LogMemory("App::Init");
+    u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
+    unsigned frames = 0, misses = 0, steps = 0, remainder = 0;
     for(s32 f=0;;++f) {
+        const u64 start = NowUs();
         pad=ReadPad(); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
         if(!app.Frame()) break;
         if(f==0) std::fprintf(stderr,"First game frame completed\n");
+        const u64 audioStart=NowUs();
         if(offline) { dropped.clear(); soundBackend.RenderFrames(25*app.lastSteps,dropped); }
+        const u64 end=NowUs();
+        if(offline) audioWorst=std::max(audioWorst,end-audioStart);
+        const u64 work=end-start;
+        worst=std::max(worst,work); sum+=work; ++frames; steps+=app.lastSteps;
+        if(work>kFrameUs) ++misses;
+        // Fractional carry avoids 1/3 us drift. Never render catch-up bursts after slow frames.
+        next += kFrameUs;
+        remainder += 1000000 % 30;
+        if(remainder>=30) { ++next; remainder-=30; }
+        if(end>next) { next=end; remainder=0; }
+        WaitUntil(next);
+        const u64 now=NowUs();
+        if(now-report>=2000000) {
+            const double fps=double(frames)*1000000.0/double(now-report);
+            std::fprintf(stderr,"[CPU-bound][GPU-bound][unattributed wall time] fps=%.2f app_frame_mean=%.2f ms max=%.2f ms over_budget=%u/%u sim_steps=%u; includes graphics waits, no per-core or GPU attribution\n",
+                fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps);
+            if(offline) std::fprintf(stderr,"[CPU-bound][offline audio work; not callback] max=%.3f ms\n",double(audioWorst)/1000.0);
+            LogMemory("runtime");
+            report=now; worst=sum=audioWorst=0; frames=misses=steps=0;
+        }
     }
     return 0;
 }

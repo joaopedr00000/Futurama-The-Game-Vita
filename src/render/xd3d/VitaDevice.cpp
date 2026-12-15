@@ -188,8 +188,11 @@ D3D11Device::~D3D11Device()=default;
 bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->width=w;impl_->height=h;
     // Default vglInit requests 4x MSAA. Avoid that fill/VRAM overhead on the boot build.
-    if (!vglInitWithCustomThreshold(8*1024*1024,w,h,32*1024*1024,4*1024*1024,4*1024*1024,0x7FFFFFFF,SCE_GXM_MULTISAMPLE_NONE)) {
-        error="vitaGL initialization failed"; return false;
+    // The return value indicates resolution fallback, NOT success.
+    const GLboolean fallback=vglInitWithCustomThreshold(8*1024*1024,w,h,32*1024*1024,4*1024*1024,4*1024*1024,0x7FFFFFFF,SCE_GXM_MULTISAMPLE_NONE);
+    if(fallback) { error="vitaGL display resolution fallback"; return false; }
+    if(!vglMemTotal(VGL_MEM_VRAM) && !vglMemTotal(VGL_MEM_RAM)) {
+        error="vitaGL returned no usable memory pools"; return false;
     }
     std::fprintf(stderr,"[VMEM-bound][pool sample; bottleneck unknown] vitaGL VRAM total=%u free=%u KiB; RAM total=%u free=%u KiB\n",
         unsigned(vglMemTotal(VGL_MEM_VRAM)/1024),unsigned(vglMemFree(VGL_MEM_VRAM)/1024),unsigned(vglMemTotal(VGL_MEM_RAM)/1024),unsigned(vglMemFree(VGL_MEM_RAM)/1024));

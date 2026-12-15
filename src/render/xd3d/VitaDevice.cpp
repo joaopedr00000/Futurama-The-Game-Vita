@@ -159,6 +159,16 @@ struct D3D11Device::Impl {
     std::vector<u16> indices;
     std::vector<u8> rgba;
     unsigned enabledLights=0;
+    struct CombinerState { std::array<u32,9> key{};bool valid=false; };
+    CombinerState combiner[2];
+    unsigned combinerHits=0,combinerMisses=0;
+    void SetCombiner(unsigned unit,const u32* ts,u32 factor){
+        const std::array<u32,9> key={factor,ts[TSS_COLOROP],ts[TSS_COLORARG0],ts[TSS_COLORARG1],ts[TSS_COLORARG2],
+            ts[TSS_ALPHAOP],ts[TSS_ALPHAARG0],ts[TSS_ALPHAARG1],ts[TSS_ALPHAARG2]};
+        auto& state=combiner[unit];
+        if(state.valid && state.key==key){++combinerHits;return;}
+        Combiner(ts,factor);state.key=key;state.valid=true;++combinerMisses;
+    }
     bool ready=false;
     Resource* screen=nullptr;
     // Offscreen targets keep their own dimensions. Mapping edges independently
@@ -308,6 +318,7 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->ready=true;return true;
 }
 void D3D11Device::LogResources() const {
+    std::fprintf(stderr,"[diag][combiner_cache] cumulative_hits=%u cumulative_misses=%u\n",impl_->combinerHits,impl_->combinerMisses);
     uint64_t live[6]{}, dead[6]{};
     unsigned count[6]{};
     for(const auto& ptr:resources_){
@@ -351,6 +362,7 @@ void D3D11Device::Swap(u32){
     // The back buffer is vitaGL's display surface. No screen-sized FBO or blit.
     glBindFramebuffer(GL_FRAMEBUFFER,0);
     vglSwapBuffers(GL_FALSE);
+    for(auto& state:impl_->combiner)state.valid=false;
     impl_->Sweep();
 }
 void D3D11Device::DrawVertices(u32 p,u32 start,u32 n){Draw(p,nullptr,n,start);}
@@ -561,7 +573,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glActiveTexture(GL_TEXTURE0);Enable(GL_TEXTURE_2D,tex&&tc);glBindTexture(GL_TEXTURE_2D,tex);
     if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
-        Combiner(textureState[0],rs[RS_TEXTUREFACTOR]);}
+        d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
     glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,0,d.positions.data());
     glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,d.colors.data());
     if(tex&&tc){
@@ -575,7 +587,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glBindTexture(GL_TEXTURE_2D,tex1);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(ts1[TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(ts1[TSS_ADDRESSV]));
-        Combiner(ts1,rs[RS_TEXTUREFACTOR]);
+        d.SetCombiner(1,ts1,rs[RS_TEXTUREFACTOR]);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2,GL_FLOAT,0,d.uv1.data());
         glActiveTexture(GL_TEXTURE0);

@@ -4,6 +4,7 @@
 #include "engine/ni/NiObjects.h"
 
 #include <bit>
+#include <array>
 #include <cstring>
 
 namespace fut::render {
@@ -56,6 +57,21 @@ bool DecodePixelData(const ni::NiPixelData& pd, DecodedTexture& out, std::string
     if (bpp != 16 && bpp != 32) return fail("unsupported bits per pixel " + std::to_string(bpp));
     const u32 bytesPer = bpp / 8;
     const u32* masks = pd.format.channelMasks;
+#ifdef FUT_VITA
+    struct Map {u32 mask=0,shift=0,max=0;u8 empty=0;std::array<u8,256> lut{};};
+    Map maps[4]{};
+    for(unsigned i=0;i<4;++i){
+        auto& a=maps[i];a.mask=masks[i];a.empty=i==3?255:0;
+        if(!a.mask)continue;
+        a.shift=std::countr_zero(a.mask);const unsigned bits=std::popcount(a.mask);
+        a.max=bits==32?0xffffffffu:((1u<<bits)-1);
+        if(a.max<256)for(u32 j=0;j<=a.max;++j)a.lut[j]=u8((j*255+a.max/2)/a.max);
+    }
+    auto expand=[&](u32 pixel,unsigned i)->u8{const auto& a=maps[i];if(!a.mask)return a.empty;
+        const u32 n=(pixel&a.mask)>>a.shift;
+        return a.max<256 && n<=a.max?a.lut[n]:u8((uint64_t(n)*255+a.max/2)/a.max);
+    };
+#endif
     out.kind = DecodedTexture::Kind::RGBA8;
     for (const auto& m : pd.mips) {
         const size_t count = static_cast<size_t>(m.width) * m.height;
@@ -67,10 +83,14 @@ bool DecodePixelData(const ni::NiPixelData& pd, DecodedTexture& out, std::string
                 u32 pixel = 0;
                 std::memcpy(&pixel, &pd.pixels[m.offset + src * bytesPer], bytesPer);
                 u8* d = &rgba[(static_cast<size_t>(y) * m.width + x) * 4];
+#ifdef FUT_VITA
+                d[0]=expand(pixel,0);d[1]=expand(pixel,1);d[2]=expand(pixel,2);d[3]=expand(pixel,3);
+#else
                 d[0] = Channel(pixel, masks[0], 0);
                 d[1] = Channel(pixel, masks[1], 0);
                 d[2] = Channel(pixel, masks[2], 0);
                 d[3] = Channel(pixel, masks[3], 0xFF);
+#endif
             }
         out.levels.push_back(std::move(rgba));
 #ifdef FUT_VITA

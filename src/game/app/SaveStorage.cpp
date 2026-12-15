@@ -12,6 +12,7 @@
 #include <system_error>
 #ifdef FUT_VITA
 #include <psp2/io/dirent.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #endif
 
@@ -302,7 +303,14 @@ HostSaveStorage::HostSaveStorage(std::filesystem::path root) : root_(std::move(r
     std::sort(dirs.begin(), dirs.end());              // (12 hex digits: the creation order)
     for (const std::filesystem::path& p : dirs) {
         Save s;
+#ifdef FUT_VITA
+        const auto dirPath=p.string();
+        s.dir=dirPath.substr(dirPath.find_last_of('/')+1);
+        std::fprintf(stderr,"[save][directory] %s\n",dirPath.c_str());
+#else
         s.dir = p.filename().string();
+#endif
+        nextDir_=std::max<u32>(nextDir_,static_cast<u32>(std::strtoul(s.dir.c_str(),nullptr,16))+1);
         std::vector<std::filesystem::path> files;
 #ifdef FUT_VITA
         const auto fd=sceIoDopen(p.string().c_str());
@@ -318,11 +326,33 @@ HostSaveStorage::HostSaveStorage(std::filesystem::path root) : root_(std::move(r
         for(const auto& f:std::filesystem::directory_iterator(p,ec))
             if(f.is_regular_file()) files.push_back(f.path());
 #endif
+        bool good=true;
         for(const auto& f:files) {
+#ifdef FUT_VITA
+            const auto full=f.string();
+            const std::string name=full.substr(full.find_last_of('/')+1);
+            std::fprintf(stderr,"[save][read begin] %s\n",full.c_str());
+            SceIoStat st{};
+            const int stat=sceIoGetstat(full.c_str(),&st);
+            if(stat<0 || st.st_size<0 || st.st_size>32*1024*1024){std::fprintf(stderr,"[save][stat or size error] %s code=0x%X\n",full.c_str(),unsigned(stat));good=false;break;}
+            const int fd=sceIoOpen(full.c_str(),SCE_O_RDONLY,0);
+            if(fd<0){std::fprintf(stderr,"[save][open failed] code=0x%X\n",unsigned(fd));good=false;break;}
+            std::vector<u8> data(size_t(st.st_size));
+            size_t pos=0;
+            while(pos<data.size()){
+                const int n=sceIoRead(fd,data.data()+pos,std::min<size_t>(data.size()-pos,1024*1024));
+                if(n<=0){good=false;std::fprintf(stderr,"[save][read failed] code=0x%X offset=%u\n",unsigned(n),unsigned(pos));break;}
+                pos+=n;
+            }
+            sceIoClose(fd);
+            if(!good)break;
+            std::fprintf(stderr,"[save][read complete] %s bytes=%u\n",name.c_str(),unsigned(pos));
+#else
             std::ifstream in(f, std::ios::binary);
             if(!in) continue;
             std::vector<u8> data((std::istreambuf_iterator<char>(in)), {});
             const std::string name=f.filename().string();
+#endif
             if (name == "name.txt") {
                 for (size_t i = 0; i < data.size();) {   // UTF-8 -> UTF-16
                     u32 c = data[i++];
@@ -335,7 +365,8 @@ HostSaveStorage::HostSaveStorage(std::filesystem::path root) : root_(std::move(r
             s.files[Lower(name)] = File{name, std::move(data)};
         }
         nextDir_ = std::max<u32>(nextDir_, static_cast<u32>(std::strtoul(s.dir.c_str(), nullptr, 16)) + 1);
-        saves.push_back(std::move(s));
+        if(good)saves.push_back(std::move(s));
+        else std::fprintf(stderr,"[save][unreadable; original retained] %s\n",s.dir.c_str());
     }
 }
 

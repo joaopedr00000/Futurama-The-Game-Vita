@@ -21,6 +21,9 @@ namespace fut::fs {
 
 class Vfs {
 public:
+#ifdef FUT_VITA
+    ~Vfs();
+#endif
     // A disc image (.iso) or a directory with the disc's files (default.xbe, *.img, ...).
     bool Open(const std::string& source, std::string& error);
     bool ReadFile(const std::string& name, std::vector<u8>& out) const;
@@ -41,6 +44,8 @@ private:
     bool pal_ = false;
 #ifdef FUT_VITA
     mutable std::unordered_map<std::string,std::string> resolved_;
+    mutable std::unordered_map<std::string,int> descriptors_;
+    void CloseDescriptors() const;
 #endif
 };
 

@@ -58,12 +58,16 @@ bool ResolveInFolder(const std::string& root, const std::string& name, std::file
 
 }  // namespace
 
+#ifdef FUT_VITA
+Vfs::~Vfs(){CloseDescriptors();}
+void Vfs::CloseDescriptors() const {for(const auto& [path,fd]:descriptors_)sceIoClose(fd);descriptors_.clear();}
+#endif
 bool Vfs::Open(const std::string& source, std::string& error) {
     namespace sfs = std::filesystem;
     image_.reset();
     directory_.clear();
 #ifdef FUT_VITA
-    resolved_.clear();
+    CloseDescriptors();resolved_.clear();
 #endif
     archives_ = ArchiveSet();
     std::error_code ec;
@@ -178,20 +182,23 @@ bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) 
         if(!ResolveInFolder(directory_,path,p)){vita_diag::Error("disc",path.c_str(),"path_not_found");return false;}
         if(resolved_.size()<1024)resolved_.emplace(path,p.string());
     }
-    const int fd=sceIoOpen(p.string().c_str(),SCE_O_RDONLY,0);
-    if(fd<0){resolved_.erase(path);vita_diag::Error("disc",path.c_str(),"open",fd);return false;}
-    const auto seek=sceIoLseek(fd,static_cast<SceOff>(offset),SCE_SEEK_SET);
-    bool ok=seek>=0;
-    if(!ok)vita_diag::Error("disc",path.c_str(),"seek",int(seek));
-    auto* dst=static_cast<u8*>(out);
-    while(ok&&size){
-        const int n=sceIoRead(fd,dst,std::min<size_t>(size,1u<<20));
-        if(n<=0){vita_diag::Error("disc",path.c_str(),"read_or_short_read",n);ok=false;break;}
-        dst+=n;size-=size_t(n);
+    int fd=-1;bool retained=false;
+    const auto existing=descriptors_.find(path);
+    if(existing!=descriptors_.end()){fd=existing->second;retained=true;}
+    else {
+        fd=sceIoOpen(p.string().c_str(),SCE_O_RDONLY,0);
+        if(fd<0){resolved_.erase(path);vita_diag::Error("disc",path.c_str(),"open",fd);return false;}
+        if(descriptors_.size()<12){descriptors_.emplace(path,fd);retained=true;}
     }
-    sceIoClose(fd);
+    bool ok=true;auto* dst=static_cast<u8*>(out);
+    while(size){
+        const int got=sceIoPread(fd,dst,std::min<size_t>(size,1u<<20),static_cast<SceOff>(offset+requested-size));
+        if(got<=0){ok=false;vita_diag::Error("disc",path.c_str(),"pread_or_short_read",got);break;}
+        dst+=got;size-=size_t(got);
+    }
+    if(!retained || !ok){sceIoClose(fd);if(retained)descriptors_.erase(path);}
     vita_diag::ioBytes+=requested-size;
-    if(!ok)vita_diag::Error("disc",path.c_str(),"seek_or_incomplete_read");
+    if(!ok)vita_diag::Error("disc",path.c_str(),"incomplete_read");
     if(vita_diag::verbose)std::fprintf(stderr,"[diag][disc] %s offset=%llu bytes=%u done=%u ok=%d\n",path.c_str(),(unsigned long long)offset,unsigned(requested),unsigned(requested-size),int(ok));
     return ok;
 #else

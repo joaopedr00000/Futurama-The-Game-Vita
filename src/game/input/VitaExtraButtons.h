@@ -1,5 +1,6 @@
 #pragma once
 #include "game/input/Pad.h"
+#include "game/input/VitaPromptMapping.h"
 namespace fut::input {
 // In gameplay the left stick already provides movement. Preserve d-pad in menus.
 inline void VitaExtraButtons(GamepadState& state, bool gameplay) {

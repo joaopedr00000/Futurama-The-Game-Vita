@@ -28,6 +28,9 @@ struct Font {
     u32 id = 0;                                       // +0xA4
     u16 uses = 0;                                     // +0xA8 (TextObject::Create's increment; never read here)
     ni::NiPointer<ni::NiObject> texture;              // (Font::Load: the NIF's first object as a NiTexture)
+#ifdef FUT_VITA
+    ni::NiPointer<ni::NiObject> gameplayTexture;
+#endif
     std::vector<u8> glyphs;                           // +0xBC (the .fnt file)
     bool haveGlyphs = false;
 };
@@ -37,6 +40,13 @@ std::vector<std::unique_ptr<Font>>& Fonts() {         // DAT_002E6C70 (front = t
     return list;
 }
 
+#ifdef FUT_VITA
+bool gameplayPrompts=false;
+std::vector<TextObject*>& ActiveTextObjects(){
+    static auto* list=new std::vector<TextObject*>;
+    return *list;
+}
+#endif
 Font* CreateFont(u32 id, const TextObject::ReadFileFn& readFile) {   // orig: Font::Create 0x00098A30
     auto f = std::make_unique<Font>();                // new(0xC0) 0x000984E0
     f->id = id;
@@ -50,7 +60,11 @@ Font* CreateFont(u32 id, const TextObject::ReadFileFn& readFile) {   // orig: Fo
     }
     f->haveGlyphs = readFile && readFile("fonts/Latin1.fnt", f->glyphs);
 #ifdef FUT_VITA
-    if(f->haveGlyphs) VitaPromptAtlas(f->texture,f->glyphs);
+    if(f->haveGlyphs){
+        f->gameplayTexture=f->texture;
+        VitaPromptAtlas(f->texture,f->glyphs,false);
+        VitaPromptAtlas(f->gameplayTexture,f->glyphs,true);
+    }
 #endif
     Fonts().insert(Fonts().begin(), std::move(f));    // (the ctor's prepend)
     return Fonts().front().get();
@@ -64,6 +78,23 @@ void CreateAppFont(const TextObject::ReadFileFn& readFile) {   // orig: App::Ini
     CreateFont(0, readFile);
 }
 
+#ifdef FUT_VITA
+void SetVitaPromptGameplay(bool gameplay){
+    if(gameplayPrompts==gameplay)return;
+    gameplayPrompts=gameplay;
+    for(auto* obj:ActiveTextObjects()){
+        auto* target=(gameplay?obj->vitaGameplayTexture:obj->vitaMenuTexture).Get();
+        if(target && obj->fontTexture.Get()!=target){
+            obj->fontTexture=target;
+            obj->texturing->SetBaseTexture(target);
+        }
+    }
+}
+TextObject::~TextObject(){
+    auto& list=ActiveTextObjects();
+    list.erase(std::remove(list.begin(),list.end(),this),list.end());
+}
+#endif
 void DestroyAllFonts() { Fonts().clear(); }           // orig: Font::DestroyAll 0x00098AA0
 
 TextObject* TextObject::Create(u32 font, const ReadFileFn& readFile, ni::NiRenderer* renderer) {   // 0x00098AD0
@@ -81,10 +112,18 @@ TextObject* TextObject::Create(u32 font, const ReadFileFn& readFile, ni::NiRende
         }
     if (!f) f = CreateFont(font, readFile);           // Font::Create 0x00098A30
     if (!f->haveGlyphs) return nullptr;               // (a UB guard: no glyph data to read)
+#ifdef FUT_VITA
+    const ni::NiPointer<ni::NiObject>& texture = gameplayPrompts && f->gameplayTexture ? f->gameplayTexture : f->texture;
+#else
     const ni::NiPointer<ni::NiObject>& texture = f->texture;
+#endif
     const std::vector<u8>& fnt = f->glyphs;
     auto* t = new TextObject;                         // 0x00098DF0 (the members' defaults)
     // Init 0x00099CA0 (mode 0, the font's texture, its glyph data, 0)
+#ifdef FUT_VITA
+    t->vitaMenuTexture=f->texture;
+    t->vitaGameplayTexture=f->gameplayTexture;
+#endif
     t->fontTexture = texture;                         // +0x11C
     t->texturing = new ni::NiTexturingProperty;       // +0x18: the base texture, apply mode 2, filter 2
     t->texturing->SetBaseTexture(texture.Get());
@@ -110,6 +149,9 @@ TextObject* TextObject::Create(u32 font, const ReadFileFn& readFile, ni::NiRende
     t->dirty = 1;                                     // +0x79
     t->SetRenderer(renderer);                         // 0x00098F80(App->vf14())
     t->SetAnchor(ni::ScreenAnchor::Centre);           // (port: the widescreen option's default; nothing at 4:3)
+#ifdef FUT_VITA
+    ActiveTextObjects().push_back(t);
+#endif
     return t;
 }
 

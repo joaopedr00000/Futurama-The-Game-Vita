@@ -113,3 +113,6 @@ Retail 00.09 confirmed fourth-core capability, but the supplied log ends in save
 
 ### PlayStation button glyphs (00.10)
 The CC0 Kenney PNGs are packaged. The optional `dump_buttons` flag exports the local font atlas and glyph rectangles. A verified `button_map.txt` enables replacement; no default mapping is guessed. See [prompt asset notes](../assets/vita/prompts/README.md). Integration is not retail-validated.
+
+## 00.11 — Context-aware Vita button prompts
+The renderer uses the same gameplay predicate as the physical input adapter. On a verified glyph map, White/Black display left/right in gameplay and SELECT+L/R in menus. R3/L3 display up/down in gameplay, and retain original symbols otherwise (no menu mapping). LT/RT display L/R. No control changes. The four directions and Vita-specific text/combo assets are original PNGs. See [prompt notes](../assets/vita/prompts/README.md). The default atlas remains unchanged until the original glyph codes are confirmed.

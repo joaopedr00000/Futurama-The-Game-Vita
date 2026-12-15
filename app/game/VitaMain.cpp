@@ -183,7 +183,7 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.10; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.11; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
     vita_cpu::Detect();
@@ -270,6 +270,7 @@ int main() try {
         const bool playing=app.Current()==app.ingame && app.ingame->Level() && app.ingame->Level()->session &&
             app.ingame->Level()->session->IsReady() && !(app.pause && app.pause->shown) &&
             !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
+        text::SetVitaPromptGameplay(playing);
         pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
         const auto* previous = app.Current();
         vita_diag::Begin(unsigned(f));

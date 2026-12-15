@@ -98,6 +98,15 @@ static void TextureBlocks() {
     }
 }
 static void PhysicalControls() {
+    using input::VitaPromptIcon;
+    assert(VitaPromptIcon("white",true)=="dpad_left");
+    assert(VitaPromptIcon("black",true)=="dpad_right");
+    assert(VitaPromptIcon("r3",true)=="dpad_up");
+    assert(VitaPromptIcon("l3",true)=="dpad_down");
+    assert(VitaPromptIcon("white",false)=="select_l");
+    assert(VitaPromptIcon("black",false)=="select_r");
+    assert(VitaPromptIcon("r3",false).empty());
+    assert(VitaPromptIcon("lt",true)=="l" && VitaPromptIcon("rt",true)=="r");
     input::GamepadState s{};
     s.buttons=15; s.analog[6]=255;
     input::VitaExtraButtons(s,false);

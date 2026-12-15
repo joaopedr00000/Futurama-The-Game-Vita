@@ -24,6 +24,10 @@ namespace fut::text {
 
 class TextObject {
 public:
+#ifdef FUT_VITA
+    ~TextObject();
+    ni::NiPointer<ni::NiObject> vitaMenuTexture, vitaGameplayTexture;
+#endif
     using ReadFileFn = std::function<bool(const std::string&, std::vector<u8>&)>;
     // orig: 0x00098AD0 (font index): the font (the font list 0x002E6C70, else Font::Create 0x00098A30 -> Font::Load
     // 0x00098630: font 0 = fonts/Latin1.nif + fonts/Latin1.fnt), new(0x124) 0x00098DF0, Init 0x00099CA0 (the
@@ -89,5 +93,8 @@ public:
 void CreateAppFont(const TextObject::ReadFileFn& readFile);
 // orig: Font::DestroyAll 0x00098AA0 (the App's teardown 0x000D29B0): every font of the list.
 void DestroyAllFonts();
+#ifdef FUT_VITA
+void SetVitaPromptGameplay(bool gameplay);
+#endif
 
 }  // namespace fut::text

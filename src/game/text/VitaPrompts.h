@@ -1,6 +1,7 @@
 #pragma once
 #ifdef FUT_VITA
 #include "game/text/TextLayout.h"
+#include "game/input/VitaPromptMapping.h"
 #include "engine/ni/NiObjects.h"
 #include "render/TextureDecode.h"
 #include <png.h>
@@ -9,7 +10,7 @@
 #include <cstring>
 #include <algorithm>
 namespace fut::text {
-inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vector<u8>& glyphs){
+inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vector<u8>& glyphs,bool gameplay){
 #if defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_SIMPLIFIED_WRITE_SUPPORTED)
     SceIoStat st{};
     const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0;
@@ -26,7 +27,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
     }
     auto& pixels=atlas.levels[0];
     // Export only on request. Original game art remains local on the user's console.
-    if(dump){
+    if(dump && !gameplay){
         png_image im{};im.version=PNG_IMAGE_VERSION;im.width=atlas.width;im.height=atlas.height;im.format=PNG_FORMAT_RGBA;
         const int ok=png_image_write_to_file(&im,"ux0:data/futurama/font_atlas.png",0,pixels.data(),0,nullptr);
         png_image_free(&im);
@@ -44,13 +45,11 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
     char name[24]{},line[128]{};
     while(std::fgets(line,sizeof line,map)){
         if(std::sscanf(line,"%x %23s",&code,name)!=2 || code>255)continue;
-        bool allowed=false;
-        for(const char* s:{"cross","circle","square","triangle","l1","r1","l2","r2"})
-            if(!std::strcmp(s,name))allowed=true;
-        if(!allowed)continue;
+        const auto icon=input::VitaPromptIcon(name,gameplay);
+        if(!input::VitaPromptAllowed(icon))continue;
         const unsigned x=table.X(code),y=table.Y(code),w=table.Width(code),h=table.Height(code);
         if(!w||!h||x>=atlas.width||y>=atlas.height||w>atlas.width-x||h>atlas.height-y)continue;
-        char path[96];std::snprintf(path,sizeof path,"app0:prompts/%s.png",name);
+        char path[96];std::snprintf(path,sizeof path,"app0:prompts/%.*s.png",int(icon.size()),icon.data());
         png_image im{};im.version=PNG_IMAGE_VERSION;
         if(!png_image_begin_read_from_file(&im,path)){png_image_free(&im);continue;}
         if(!im.width||!im.height||im.width>256||im.height>256){png_image_free(&im);continue;}
@@ -65,7 +64,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
             std::memcpy(dst,from,4);
         }
         ++changed;
-        std::fprintf(stderr,"[prompts] mapped code=0x%02X icon=%s\n",code,name);
+        std::fprintf(stderr,"[prompts] mode=%s mapped code=0x%02X original=%s icon=%.*s\n",gameplay?"gameplay":"menu",code,name,int(icon.size()),icon.data());
     }
     std::fclose(map);
     if(!changed)return;
@@ -83,7 +82,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
     texture=replacement;
     std::fprintf(stderr,"[prompts] active replacements=%u\n",changed);
 #else
-    (void)texture;(void)glyphs;
+    (void)texture;(void)glyphs;(void)gameplay;
     std::fprintf(stderr,"[prompts] simplified PNG API unavailable; original retained\n");
 #endif
 }

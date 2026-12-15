@@ -211,7 +211,7 @@ if(FUT_VITA)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.10 NAME "Futurama Vita (30 FPS test)"
+        VERSION 00.11 NAME "Futurama Vita (30 FPS test)"
         FILE assets/vita/prompts/cross.png prompts/cross.png
              assets/vita/prompts/circle.png prompts/circle.png
              assets/vita/prompts/square.png prompts/square.png
@@ -219,7 +219,17 @@ if(FUT_VITA)
              assets/vita/prompts/l1.png prompts/l1.png
              assets/vita/prompts/r1.png prompts/r1.png
              assets/vita/prompts/l2.png prompts/l2.png
-             assets/vita/prompts/r2.png prompts/r2.png)
+             assets/vita/prompts/r2.png prompts/r2.png
+             assets/vita/prompts/dpad_left.png prompts/dpad_left.png
+             assets/vita/prompts/dpad_right.png prompts/dpad_right.png
+             assets/vita/prompts/dpad_up.png prompts/dpad_up.png
+             assets/vita/prompts/dpad_down.png prompts/dpad_down.png
+             assets/vita/prompts/l.png prompts/l.png
+             assets/vita/prompts/r.png prompts/r.png
+             assets/vita/prompts/start.png prompts/start.png
+             assets/vita/prompts/select.png prompts/select.png
+             assets/vita/prompts/select_l.png prompts/select_l.png
+             assets/vita/prompts/select_r.png prompts/select_r.png)
     return()
 endif()
 

@@ -116,6 +116,17 @@ bool NiXBoxTextureManager::Precache(ni::NiSourceTexture& texture) {   // orig: 0
     Resource* r = d3d_.CreateTexture2(w, h, levels, 0, u32(fmt));   // 0x0015D9B0
     if (!r) return false;
     r->source = &texture;
+#ifdef FUT_VITA
+    // VitaDevice can upload the original linear NiPixelData. Avoid a CPU
+    // swizzle, a duplicate mip chain and the inverse swizzle on first draw.
+    if (pix == texture.pixelDataObj.Get() &&
+        (xd3d::FormatCompressed(u32(fmt)) ||
+         (pix->format.format <= 1 && (pix->format.bitsPerPixel == 16 || pix->format.bitsPerPixel == 32)
+          && pix->bytesPerPixel * 8 == pix->format.bitsPerPixel))) {
+        textures_.emplace(&texture, r);
+        return true;
+    }
+#endif
     // 0x0015DB90: per level its surface, GetDesc, LockRect; the swizzled formats (0x00158A20) with at least 8 bits a
     // texel are written texel by texel at the swizzled address (the Swizzler 0x001556F0: x bits then y bits, from
     // the lowest), the others copied whole (the pitch equals the level's rows here)

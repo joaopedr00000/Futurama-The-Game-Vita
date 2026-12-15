@@ -2,6 +2,9 @@
 #include "platform/sdl/SdlSoundBackend.h"
 
 #include "audio/Wav.h"
+#ifdef FUT_VITA
+#include "platform/sdl/VitaMix.h"
+#endif
 #include "audio/dsp/AudioDsp.h"
 #include "audio/vp/Vp.h"
 #include "audio/vp/VpBridge.h"
@@ -69,7 +72,9 @@ struct SdlSoundBackend::Impl {
     bool hardware = false;                           // StartVp succeeded: the bridge, VP and DSP are live
     xds::Tables tables;
     xds::DirectSound ds{&tables};
+#ifndef FUT_VITA
     std::vector<u8> xbe, dsstdfx;
+#endif
     struct Voice {
         u32 flags = 0;
         u16 format = 1, channels = 1, bits = 16;
@@ -103,22 +108,30 @@ struct SdlSoundBackend::Impl {
     vp::VpBridge bridge{gameFifo, mem, tables};
     vp::Vp vpModel{fe, mem};
     vp::VpNotifierMemory notifiers;                  // the voices' notifiers (written by the VP and the streams)
+#ifndef FUT_VITA
     dsp::AudioDsp dsp;
     u32 reverbVersion = 0;
     std::optional<std::array<u32, 66>> reverbGame, reverbPublished;
     bool dspFailed = false;
+#endif
     vp::Levels* levels = nullptr;                    // SetLevels
     u32 outChannels = 2;
     SDL_AudioStream* out = nullptr;                  // the output: bound to the default playback device
     std::vector<s32> chunk;
     std::vector<f32> feed;
 #ifdef FUT_VITA
-    u64 audioReport = 0, audioMaxNs = 0, audioSumNs = 0;
-    unsigned audioCalls = 0;
+    // Single writer (SDL). The game thread drains counters without taking the mixer lock.
+    std::atomic<u32> audioUs{0}, audioWaitUs{0}, audioPeakUs{0}, audioCalls{0}, audioSamples{0};
 #endif
 
     // Starts the hardware path: the DSP from the game's files, the library's VP set-up (published at once).
     bool StartVp() {
+#ifdef FUT_VITA
+        if (!tables.Loaded()) {
+            std::fprintf(stderr, "[CPU-bound][audio setup, pressure unknown] missing voice tables\n");
+            return false;
+        }
+#else
         std::string why;
         if (xbe.empty() || dsstdfx.empty()) why = "default.xbe / xbox/dsstdfx.bin not given";
         else if (!tables.Loaded()) why = "default.xbe: no HRTF tables";
@@ -128,6 +141,7 @@ struct SdlSoundBackend::Impl {
             return false;
         }
         dsp.SetSkipIdleEffects(true);                // the VP model never writes bins 11-31 for this game
+#endif
         if (opt.surround) ds.SetRearSpeakers(true);
         bridge.InitHardware();
         std::lock_guard g(lock);
@@ -141,6 +155,14 @@ struct SdlSoundBackend::Impl {
     // frames, as the original's mailbox), then `frames` frames are mixed into `dst` (outChannels per sample).
     bool RenderLocked(u32 frames, s32* dst) {
         published.Drain(fe);
+#ifdef FUT_VITA
+        for (u32 f = 0; f < frames; ++f, dst += kFrame * outChannels) {
+            vp::Vp::Bins bins;
+            vpModel.RenderFrame(bins);
+            MixVita(bins, dst, outChannels);
+        }
+        return true;
+#else
         if (reverbPublished) {
             dsp.CommitI3DL2Reverb(reverbPublished->data());   // the live word 4 | 4 (audio_dsp_port.md 11.2)
             reverbPublished.reset();
@@ -167,6 +189,7 @@ struct SdlSoundBackend::Impl {
                 }
         }
         return !dspFailed;
+#endif
     }
 
     // SDL's device thread: the stream wants `additional` more bytes; whole frames are rendered, in chunks under the
@@ -176,6 +199,7 @@ struct SdlSoundBackend::Impl {
         if (additional <= 0) return;
 #ifdef FUT_VITA
         const u64 begin = SDL_GetTicksNS();
+        u64 waiting = 0;
 #endif
         const u32 frameBytes = kFrame * d.outChannels * u32(sizeof(f32));
         const u32 frames = (u32(additional) + frameBytes - 1) / frameBytes;
@@ -185,7 +209,13 @@ struct SdlSoundBackend::Impl {
         for (u32 done = 0; done < frames;) {
             const u32 n = std::min(kFramesPerChunk, frames - done);
             {
+#ifdef FUT_VITA
+                const u64 beforeLock = SDL_GetTicksNS();
+#endif
                 std::lock_guard g(d.lock);
+#ifdef FUT_VITA
+                waiting += SDL_GetTicksNS() - beforeLock;
+#endif
                 d.RenderLocked(n, d.chunk.data());
             }
             const size_t samples = size_t(n) * kFrame * d.outChannels;
@@ -195,16 +225,13 @@ struct SdlSoundBackend::Impl {
         }
         SDL_PutAudioStreamData(stream, d.feed.data(), int(d.feed.size() * sizeof(f32)));
 #ifdef FUT_VITA
-        const u64 now = SDL_GetTicksNS(), elapsed = now - begin;
-        d.audioMaxNs = std::max(d.audioMaxNs, elapsed);
-        d.audioSumNs += elapsed;
-        ++d.audioCalls;
-        if (!d.audioReport) d.audioReport = now;
-        if (now - d.audioReport >= 2000000000ull) {
-            std::fprintf(stderr, "[CPU-bound][audio callback wall time incl mutex waits; attribution unknown] mean=%.3f ms max=%.3f ms callbacks=%u\n",
-                double(d.audioSumNs)/d.audioCalls/1e6, double(d.audioMaxNs)/1e6, d.audioCalls);
-            d.audioReport = now; d.audioMaxNs = d.audioSumNs = 0; d.audioCalls = 0;
-        }
+        const u32 elapsed = u32((SDL_GetTicksNS() - begin) / 1000);
+        d.audioUs.fetch_add(elapsed, std::memory_order_relaxed);
+        d.audioWaitUs.fetch_add(u32(waiting / 1000), std::memory_order_relaxed);
+        d.audioSamples.fetch_add(frames * kFrame, std::memory_order_relaxed);
+        u32 peak = d.audioPeakUs.load(std::memory_order_relaxed);
+        while (peak < elapsed && !d.audioPeakUs.compare_exchange_weak(peak, elapsed, std::memory_order_relaxed)) {}
+        d.audioCalls.fetch_add(1, std::memory_order_relaxed);
 #endif
     }
 
@@ -214,6 +241,8 @@ struct SdlSoundBackend::Impl {
         std::snprintf(frames, sizeof frames, "%u", kDeviceFrames);
         SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames);
         const SDL_AudioSpec spec{SDL_AUDIO_F32, int(outChannels), 48000};   // (6 channels: FL FR C LFE BL BR)
+        feed.reserve(2048 * outChannels);
+        chunk.resize(kFramesPerChunk * kFrame * outChannels);
         out = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &Impl::Feed, this);
         if (!out) {
             std::fprintf(stderr, "audio: no output stream (%s): the game runs silent\n", SDL_GetError());
@@ -283,13 +312,17 @@ bool SdlSoundBackend::InitOffline() {
 
 void SdlSoundBackend::LoadXbeTables(const std::vector<u8>& xbe) {
     impl_->tables.LoadFromXbe(xbe);
+#ifndef FUT_VITA
     impl_->xbe = xbe;
+#endif
 }
 
 void SdlSoundBackend::SetEffectsImage(const std::vector<u8>& dsstdfx) {
     u32 words[70];
     if (xds::ReadReverbState(dsstdfx, words)) impl_->ds.SetReverbState(words);
+#ifndef FUT_VITA
     impl_->dsstdfx = dsstdfx;
+#endif
 }
 
 const xds::DirectSound& SdlSoundBackend::Model() const { return impl_->ds; }
@@ -303,6 +336,19 @@ bool SdlSoundBackend::RenderFrames(u32 frames, std::vector<s32>& out) {
     std::lock_guard g(d.lock);
     return d.RenderLocked(frames, out.data() + at);
 }
+
+#ifdef FUT_VITA
+void SdlSoundBackend::LogAudio(unsigned frames) {
+    auto& d = *impl_;
+    const u32 calls = d.audioCalls.exchange(0);
+    if (!calls || !frames) return;
+    const u32 us = d.audioUs.exchange(0), wait = d.audioWaitUs.exchange(0);
+    const u32 peak = d.audioPeakUs.exchange(0), samples = d.audioSamples.exchange(0);
+    std::fprintf(stderr, "[CPU-bound][audio wall time, includes lock wait] calls=%u samples=%u mean=%.3f ms max=%.3f ms wait=%.3f ms/call audio_per_frame=%.3f ms budget=%s\n",
+        calls, samples, double(us)/calls/1000, double(peak)/1000, double(wait)/calls/1000,
+        double(us)/frames/1000, us >= frames * 1000 ? "over" : "ok");
+}
+#endif
 
 bool SdlSoundBackend::HardwarePlaying(Buffer b) {
     Impl& d = *impl_;
@@ -366,21 +412,25 @@ void SdlSoundBackend::DoWork() {
         for (auto& [b, v] : d.voices)
             if (v.mcpx) v.mcpx->DoWork();
     }
+#ifndef FUT_VITA
     if (d.ds.ReverbVersion() != d.reverbVersion) {
         d.reverbVersion = d.ds.ReverbVersion();
         std::array<u32, 66> w;
         std::copy(d.ds.ReverbParameters(), d.ds.ReverbParameters() + 66, w.begin());
         d.reverbGame = w;
     }
+#endif
     if (d.opt.stepStatus)                             // (Options::stepStatus: one game step per DoWork)
         for (auto& [b, v] : d.voices)
             if (v.stepPlaying && !v.stepPaused) v.stepCursor += double(v.stepHz) / 60.0;
     std::lock_guard g(d.lock);
     d.published.Splice(d.gameFifo);
+#ifndef FUT_VITA
     if (d.reverbGame) {
         d.reverbPublished = d.reverbGame;
         d.reverbGame.reset();
     }
+#endif
 }
 
 SdlSoundBackend::Buffer SdlSoundBackend::CreateBuffer(u32 flags, const std::vector<u8>& format) {

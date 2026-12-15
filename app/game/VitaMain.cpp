@@ -6,6 +6,8 @@
 #include "engine/ni/ScreenCanvas.h"
 #include "game/app/App.h"
 #include "game/app/Contexts.h"
+#include "game/app/MemoryCards.h"
+#include "game/app/PauseMenu.h"
 #include "game/app/SaveStorage.h"
 #include "game/sound/GameSound.h"
 #include "game/text/TextObject.h"
@@ -14,6 +16,7 @@
 #include "render/nixbox/NiXBoxRenderer.h"
 #include "render/xd3d/D3D11Device.h"
 #include <vitasdk.h>
+#include <vitaGL.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
@@ -67,22 +70,66 @@ void LogMemory(const char* phase) {
             phase, unsigned(info.size_cdram/1024), (unsigned long long)(kVmemBudget/1048576));
 }
 
+// Kernel idle clocks include other processes. The mask does not demonstrate
+// that this title has CapUnlocker or that every core is available to the game.
+void LogCores() {
+    static SceKernelSystemInfo previous{};
+    static u64 start = 0;
+    SceKernelSystemInfo info{};
+    info.size = sizeof info;
+    const u64 now = NowUs();
+    if (sceKernelGetSystemInfo(&info) < 0) {
+        std::fprintf(stderr, "[CPU-bound][system idle counters unavailable]\n");
+        return;
+    }
+    if (start && now > start) {
+        int busy[4] = {-1,-1,-1,-1}, low = 100, high = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!(info.activeCpuMask & previous.activeCpuMask & (1u << i))) continue;
+            const auto idle = info.cpuInfo[i].idleClock;
+            const auto last = previous.cpuInfo[i].idleClock;
+            if (idle < last) continue;
+            busy[i] = 100 - int(100 * std::min<u64>(idle - last, now - start) / (now - start));
+            low = std::min(low, busy[i]);
+            high = std::max(high, busy[i]);
+        }
+        std::fprintf(stderr, "[CPU-bound][system sample, game attribution unknown] mask=%x busy_pct=%d,%d,%d,%d imbalance_60pp=%d\n",
+            unsigned(info.activeCpuMask), busy[0], busy[1], busy[2], busy[3], int(high-low >= 60));
+    }
+    previous = info;
+    start = now;
+}
+
+void LogGraphicsMemory() {
+    static size_t peakRam = 0, peakVram = 0;
+    const size_t ram = vglMemTotal(VGL_MEM_RAM) - vglMemFree(VGL_MEM_RAM);
+    const size_t vram = vglMemTotal(VGL_MEM_VRAM) - vglMemFree(VGL_MEM_VRAM);
+    peakRam = std::max(ram, peakRam);
+    peakVram = std::max(vram, peakVram);
+    std::fprintf(stderr, "[VMEM-bound][RAM-bound][vitaGL pools only, sampled] VRAM_KiB=%u peak=%u RAM_KiB=%u peak=%u budget_exceeded=%d\n",
+        unsigned(vram/1024), unsigned(peakVram/1024), unsigned(ram/1024), unsigned(peakRam/1024),
+        int(peakVram > kVmemBudget || peakRam + _newlib_heap_size_user > kRamBudget));
+}
+
 // Sample the existing session without driving the loader or changing the boot path.
 void LogProgress(const game::app::App& app) {
     const auto* context = app.Current();
     if (!context) return;
+    const bool movie = app.movie && !app.movie->Finished();
     const auto* loaded = context == app.ingame ? app.ingame->Level() : nullptr;
     if (!loaded || !loaded->session || !loaded->level) {
-        std::fprintf(stderr, "[boot] context=%s frame=%d\n", context->name.c_str(), int(app.frame));
+        std::fprintf(stderr, "[boot] context=%s frame=%d movie=%d\n", context->name.c_str(), int(app.frame), int(movie));
         return;
     }
     const auto& session = *loaded->session;
     const auto& level = *loaded->level;
     const auto* request = session.SessionRequest();
     const bool missing = request && request->state == stream::State::Missing;
-    std::fprintf(stderr, "[boot] context=%s level=%s kind=%d stages=%u ready=%d player=%d play_s=%.2f missing=%s\n",
+    std::fprintf(stderr, "[boot] context=%s level=%s kind=%d stages=%u ready=%d player=%d play_s=%.2f movie=%d cutscene=%s pause=%d card=%d missing=%s\n",
         context->name.c_str(), level.name.c_str(), int(session.kind), unsigned(level.stages.size()),
         int(session.IsReady()), int(level.player != nullptr), double(session.playSeconds2),
+        int(movie), app.intermission.active ? app.intermission.movieName.c_str() : "-",
+        int(app.pause && app.pause->shown), int(app.memoryCards && app.memoryCards->running),
         missing && request->path ? request->path->c_str() : "-");
 }
 
@@ -116,7 +163,7 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.04; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.05; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
@@ -143,7 +190,9 @@ int main() try {
     std::fprintf(stderr,"Game archives and XBE validated\n");
     const auto& xbeFile=xbe::GameImage().Bytes();
     render::xd3d::D3D11Device device;
-    device.SetCanvasSize(640,480);
+    // Match the engine's widescreen mode. Pixel-based UI layout stays in 480-line units.
+    ni::ScreenCanvas::width = 848; // nearest even width to 480 * 960 / 544
+    device.SetCanvasSize(ni::ScreenCanvas::width, ni::ScreenCanvas::kHeight);
     if(!device.Init(nullptr,960,544,error)) return Fail(error);
     std::fprintf(stderr,"vitaGL initialized\n");
     Stage("NiXBoxRenderer construction");
@@ -177,6 +226,9 @@ int main() try {
     text::CreateAppFont(sv.readFile);
     Stage("App construction");
     game::app::App app(sv);
+    // Use the existing skip input even on the first viewing of the two Level1-1 movies.
+    // End() still closes the stream, restores audio and hands control back to the script.
+    app.intermission.skipAll = true;
     const u64 base=SDL_GetPerformanceCounter();
     app.qpc=0;
     Stage("App::Init");
@@ -186,7 +238,9 @@ int main() try {
     LogMemory("App::Init");
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, steps = 0, remainder = 0;
+    u32 lastDraws = device.draws();
     Stage("game frame loop");
+    LogCores();
     for(s32 f=0;;++f) {
         const u64 start = NowUs();
         pad=ReadPad(); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
@@ -210,10 +264,16 @@ int main() try {
         const u64 now=NowUs();
         if(now-report>=2000000) {
             const double fps=double(frames)*1000000.0/double(now-report);
-            std::fprintf(stderr,"[CPU-bound][GPU-bound][unattributed wall time] fps=%.2f app_frame_mean=%.2f ms max=%.2f ms over_budget=%u/%u sim_steps=%u; includes graphics waits, no per-core or GPU attribution\n",
+            std::fprintf(stderr,"[CPU-bound][GPU-bound][unattributed wall time] fps=%.2f app_frame_mean=%.2f ms max=%.2f ms over_budget=%u/%u sim_steps=%u; includes graphics waits, GPU time unknown\n",
                 fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps);
             if(offline) std::fprintf(stderr,"[CPU-bound][offline audio work; not callback] max=%.3f ms\n",double(audioWorst)/1000.0);
-            if(app.Current()==app.ingame) LogProgress(app);
+            if(!offline) soundBackend.LogAudio(frames);
+            LogProgress(app);
+            std::fprintf(stderr, "[GPU-bound][submission count, GPU time unknown] draws/frame=%.1f\n",
+                double(device.draws()-lastDraws)/frames);
+            lastDraws=device.draws();
+            LogCores();
+            LogGraphicsMemory();
             LogMemory("runtime");
             report=now; worst=sum=audioWorst=0; frames=misses=steps=0;
         }

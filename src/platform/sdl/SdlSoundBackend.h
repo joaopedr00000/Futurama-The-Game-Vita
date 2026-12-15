@@ -63,6 +63,9 @@ public:
     const audio::xds::DirectSound& Model() const;
     // The hardware path is running (from DownloadEffectsImage on, given the data above).
     bool HardwarePath() const;
+#ifdef FUT_VITA
+    void LogAudio(unsigned frames);
+#endif
 
     // Offline: renders `frames` 32-sample frames of the published state and appends the output samples (24-bit
     // values, interleaved: L R, or FL FR C LFE BL BR with `surround`). False if the DSP stopped.

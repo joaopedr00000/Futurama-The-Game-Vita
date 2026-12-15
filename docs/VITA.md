@@ -1,6 +1,6 @@
 # PS Vita native experimental port
 
-The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App, audio model, and movie decoder. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (single texture stage, approximate material colors, lighting/fog/stencil, no proof of gameplay); this is not a stable release.
+The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App and voice processor. Since 00.05 the Vita uses SceAvPlayer for optional MP4 movies. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (single texture stage, approximate material colors, lighting/fog/stencil, no proof of gameplay); this is not a stable release.
 
 ## Build
 
@@ -10,11 +10,11 @@ then `cmake --build build-vita --parallel 2`. Actions only uploads a VPK after c
 
 ## Game data
 
-Use your own original Xbox NTSC-U or PAL disc, not PS2. Copy the image to `ux0:data/futurama/game.iso` or extracted files to `ux0:data/futurama/game/`, including default.xbe, sys*.img, Fut*.img, video and xbox data. The executable validates data before starting the original game. Saves and boot.log are under ux0:data/futurama/. The Vita needs the usual vitaGL shader compiler module installed. L/R map to Xbox triggers; Select+L/R map to White/Black. No copyrighted data is included.
+Use your own original Xbox NTSC-U or PAL disc, not PS2. Copy the image to `ux0:data/futurama/game.iso` or extracted files to `ux0:data/futurama/game/`, including default.xbe, sys*.img, Fut*.img, video and xbox data. The executable validates data before starting the original game. Saves and boot.log are under ux0:data/futurama/. The Vita needs the decrypted libshacccg.suprx shader compiler module from your console. L/R map to Xbox triggers; Select+L/R map to White/Black. No copyrighted data is included.
 
 ## Validation status
 
-Retail boot logs are available for 00.02 and 00.03. Gameplay remains unverified. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
+Retail boot logs are available through 00.04. Gameplay remains unverified. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
 
 ## Memory budget
 
@@ -33,3 +33,37 @@ The 00.02 retail log mounted extracted assets and reached the renderer factory, 
 The [00.03 build](https://github.com/joaopedr00000/Futurama-The-Game-Vita/actions/runs/49482440593) reached `app font` on retail hardware. Its static executable has an unresolved weak `pthread_cancel` symbol. The [GCC thread check](https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libgcc/gthr-posix.h#L743-L749) consequently returns -1 from `__gthread_once`. The first NIF class lookup then throws `std::system_error`. The Vita build now registers the loaders on first use with a C++ local static. Desktop builds keep `std::call_once`.
 
 Start normally, select New Game from the menu and check `ux0:data/futurama/boot.log` before relaunching. The file is overwritten at startup. Look for `context=Frontend`, then `context=Ingame level=Level1-1`. The latter starts the load. Check subsequent samples for `ready=1 player=1` and increasing `play_s`. A path in `missing` identifies a missing session request. Verify the picture, movement, camera, pause and resume on the device as well.
+
+## Build 00.05 — test through the menu
+
+Install the VPK over the previous version. Keep the game data and saves in place. Start normally and select New Game. Skipping videos requires no conversion or additional files. The normal legal screen and menu remain. START or Cross can now skip the first two level movies even during the first viewing.
+
+To keep the videos, run the converter on your own extracted Video directory using Python 3.9+ and FFmpeg with ffprobe, XMV input support and libx264.
+
+    python3 tools/convert_vita_movies.py /path/to/Video ./converted
+
+Copy the resulting MP4 files directly into `ux0:data/futurama/video/` with the original -NTSC or -PAL suffix. The default audio track is English. Use --track 1 for German, 2 for French, 3 for Spanish or 4 for Italian if available. A missing track uses the first one. The converter replaces matching output files only after successful conversion. It leaves the original files untouched.
+
+The [vitaGL SceAvPlayer sample](https://github.com/Rinnegatamante/vitaGL/blob/master/samples/video_playback/main.c) shows the five-buffer GXM path. The decoder gets the physically contiguous pool, previously shared with graphics. At 640×480 the five YUV420 pictures need about 2.2 MiB before alignment, decoder workspace and reference pictures. They retain their 4:3 aspect on the 960×544 screen. The player uses H.264 Main and stereo AAC at 48 kHz. The SDL queue is bounded and the player exits if no video arrives for six seconds. Missing files skip immediately. There is no software XMV fallback on Vita.
+
+### What changed and why
+
+The 00.04 log had 69 samples with Level1-1 loaded, a player present and play_s still zero. Their unweighted mean was 16.1 FPS. The reported audio callbacks averaged 42.4 ms including waits. Those readings do not establish interactive frame rate or isolate the GPU. The display budget is 33.33 ms at 30 FPS. The game still uses elapsed time to advance in 1/60 s simulation steps.
+
+* The Xbox D3D8 fixed-function backend goes through [vitaGL](https://github.com/Rinnegatamante/vitaGL) and [GXM](https://docs.vitasdk.org/group__SceGxmUser.html) on the [tile-based GPU](https://wiki.henkaku.xyz/vita/GPU). The code has no Vulkan or SDL GPU backend. [vkvita coverage](https://github.com/DrDecki/vkvita/blob/main/docs/COVERAGE.md) and [shader requirements](https://github.com/DrDecki/vkvita/blob/main/docs/SHADERS.md) would require another translation path. No new shader or extra filter pass was added.
+* The 3D scene renders straight to 960×544 with no MSAA. A logical 848×480 layout preserves the HUD and widens the camera horizontally. Each frame covers 522,240 pixels, up 70% from 640×480. Dropping the intermediate full-screen copy avoids another display-sized draw. A 32-bit display buffer is about 1.99 MiB. Offscreen targets keep their own dimensions.
+* The renderer packs only the vertex attributes it uses. Static textures can upload from the original pixels. BC1 takes 8 bytes per 4×4 block and BC2/3 take 16. A 512×512 base level uses 128 or 256 KiB respectively, compared with 1 MiB for RGBA8. The CPU-side Xbox layout is allocated on demand for writes.
+* The Vita retains voice pitch, playback positions, HRTF and stream notifications. Stereo output replaces the Xbox effects processor and omits room reverberation. A 32-sample stereo block occupies 256 bytes in the signed 32-bit output buffer. The room send is excluded. Test speech, music and loud effects together for level changes.
+
+[THUG](https://github.com/iwannagooutside/thug-vita-port) and [THUG2](https://github.com/iwannagooutside/thug2-vita) informed the native display and geometry work. [Halo CE](https://github.com/ChupathingyCE/halo-ce-vita#performance) separates CPU and graphics costs. [Skate 3](https://github.com/irolup/skate-3-vita) uses reduced textures and baked lighting. This build keeps the existing textures and lighting because the log has no evidence that either dominates. [Destroy All Humans 2](https://github.com/arielxflores/DestroyAllHumans2-Vita) reports a fourth-core benefit specific to its workload. No performance figures from those projects are assumed here.
+
+### Validation
+
+Run the standalone host checks from the repository root with GCC.
+
+    g++ -std=c++20 -O2 -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections \
+        tests/vita_smoke.cpp src/render/xd3d/XD3DDevice.cpp src/render/xd3d/XD3DTypes.cpp \
+        src/core/XbeImage.cpp src/engine/ni/ScreenCanvas.cpp -Wl,--gc-sections -o vita-smoke
+    ./vita-smoke
+
+On the console, check that play_s advances after the opening scenes, move, rotate the camera, interact, pause and resume. Check both HUD edges. Save boot.log before relaunching. Look for movie, cutscene, pause, card and missing fields if the timer stops. Compare audio_per_frame with 1 ms, lock waits, frame overruns and draws/frame. Kernel idle deltas are system-wide, with -1 for unavailable cores. A 60 percentage point gap is flagged for inspection. Pool peaks are samples and exclude OS and decoder allocations. DMR failed in the 00.04 log at 500/222 MHz. This build does not change clocks, install plugins or require a fourth core. GPU time, audio budget, full memory peaks and playability still require retail measurements.

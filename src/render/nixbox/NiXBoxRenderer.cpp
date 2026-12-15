@@ -72,6 +72,12 @@ void NiXBoxRenderer::PurgeTexture(const ni::NiTexture& texture) {   // orig: 0x0
     if (auto it = renderedTextures_.find(static_cast<const ni::NiRenderedTexture*>(&texture));
         it != renderedTextures_.end()) {
         if (current_ == it->second.get()) current_ = &backBuffer_;   // (a UB guard: the target dies)
+#ifdef FUT_VITA
+        // Balance both surface ownership and the creator's texture reference.
+        d3d_.Release(it->second->color);
+        d3d_.Release(it->second->depth);
+        d3d_.Release(it->second->texture);
+#endif
         if (it->second->texture) d3d_.Release(it->second->texture);   // (the data's AddRef)
         renderedTextures_.erase(it);
     }

@@ -5,13 +5,13 @@
 #include "render/TextureDecode.h"
 #include <vitaGL.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <unordered_map>
 namespace fut::render::xd3d {
 namespace {
-struct Vertex { float pos[4],normal[3],color[4],uv[4][4]; };
 void Color(u32 argb,float* out) {
     out[0]=float((argb>>16)&255)/255;out[1]=float((argb>>8)&255)/255;
     out[2]=float(argb&255)/255;out[3]=float(argb>>24)/255;
@@ -95,15 +95,31 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
 struct D3D11Device::Impl {
     struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; };
     std::unordered_map<Resource*,Tex> tex;
-    std::vector<Vertex> vertices;
+    // vitaGL copies count*stride separately for every client attribute.
+    // Tight arrays avoid redundant copies and overreading the final vertex.
+    std::vector<std::array<float,4>> positions, colors;
+    std::vector<std::array<float,3>> normals;
+    std::vector<std::array<float,2>> uv;
     std::vector<u16> indices;
     std::vector<u8> rgba;
     bool ready=false;
+    Resource* screen=nullptr;
+    // Offscreen targets keep their own dimensions. Mapping edges independently
+    // keeps adjacent viewports contiguous at the physical screen resolution.
+    D3DRECT Rect(Resource* r, D3DRECT q) const {
+        if (r != screen) return q;
+        auto scaleEdge=[](s32 v,u32 from,u32 to) {
+            return s32(std::lround(float(v) * float(to) / float(from)));
+        };
+        return {scaleEdge(q.x1,r->width,width),scaleEdge(q.y1,r->height,height),
+                scaleEdge(q.x2,r->width,width),scaleEdge(q.y2,r->height,height)};
+    }
+    s32 Height(Resource* r) const { return s32(r==screen ? height : r->height); }
     u32 width=960,height=544;
     double scale=1;
     Filter filter=Filter::Linear;
     GLuint GetTexture(Resource* r) {
-        if(!r) return 0;
+        if(!r || !r->refs) return 0;
         if(r->rendered) return Target(r).id;
         auto& t=tex[r];
         if(t.id&&t.rev==r->revision) return t.id;
@@ -130,7 +146,7 @@ struct D3D11Device::Impl {
             else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         } else {
             const auto* st=dynamic_cast<const ni::NiSourceTexture*>(static_cast<const ni::NiObject*>(r->source));
-            const bool xbox=r->levels&&std::any_of(r->data.begin(),r->data.end(),[](u8 v){return v!=0;})&&DecodeXboxTexels(*r,dt);
+            const bool xbox=r->revision && !r->data.empty() && DecodeXboxTexels(*r,dt);
             if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return 0;
             if(!t.id) glGenTextures(1,&t.id);
             glBindTexture(GL_TEXTURE_2D,t.id);
@@ -170,7 +186,8 @@ struct D3D11Device::Impl {
     Resource* Bind(Resource* r) {
         if(!r) return nullptr;
         if(r->parent) r=r->parent;
-        glBindFramebuffer(GL_FRAMEBUFFER,Target(r).fbo);return r;
+        glBindFramebuffer(GL_FRAMEBUFFER,r == screen ? 0 : Target(r).fbo);
+        return r;
     }
     void Sweep() {
         for(auto i=tex.begin();i!=tex.end();) {
@@ -187,9 +204,12 @@ D3D11Device::D3D11Device():impl_(std::make_unique<Impl>()){}
 D3D11Device::~D3D11Device()=default;
 bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->width=w;impl_->height=h;
+    impl_->screen=backBuffer();
     // Default vglInit requests 4x MSAA. Avoid that fill/VRAM overhead on the boot build.
     // The return value indicates resolution fallback, NOT success.
-    const GLboolean fallback=vglInitWithCustomThreshold(8*1024*1024,w,h,32*1024*1024,4*1024*1024,4*1024*1024,0x7FFFFFFF,SCE_GXM_MULTISAMPLE_NONE);
+    // Leave the physically contiguous pool to SceAvPlayer's decoded surfaces.
+    constexpr int MiB = 1024 * 1024;
+    const GLboolean fallback=vglInitWithCustomThreshold(8*MiB,w,h,32*MiB,4*MiB,32*MiB,0x7FFFFFFF,SCE_GXM_MULTISAMPLE_NONE);
     if(fallback) { error="vitaGL display resolution fallback"; return false; }
     if(!vglMemTotal(VGL_MEM_VRAM) && !vglMemTotal(VGL_MEM_RAM)) {
         error="vitaGL returned no usable memory pools"; return false;
@@ -198,6 +218,8 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
         unsigned(vglMemTotal(VGL_MEM_VRAM)/1024),unsigned(vglMemFree(VGL_MEM_VRAM)/1024),unsigned(vglMemTotal(VGL_MEM_RAM)/1024),unsigned(vglMemFree(VGL_MEM_RAM)/1024));
     // The main loop paces 30 FPS; allow the display callback to synchronize each buffer.
     vglWaitVblankStart(GL_TRUE);
+    std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
+        w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
 }
 void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;}
@@ -212,30 +234,27 @@ void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     const GLbitfield mask=(flags&0xf0?GL_COLOR_BUFFER_BIT:0)|(flags&1?GL_DEPTH_BUFFER_BIT:0)|(flags&2?GL_STENCIL_BUFFER_BIT:0);
     const D3DRECT vp={s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),s32(viewport.Y+viewport.Height)};
-    glEnable(GL_SCISSOR_TEST);
-    for(u32 i=0;i<(rects&&count?count:1);++i){
-        auto q=rects&&count?rects[i]:vp;
-        glScissor(q.x1,s32(r->height)-q.y2,std::max(0,q.x2-q.x1),std::max(0,q.y2-q.y1));glClear(mask);
+    if(!mask) return;
+    const bool partial=rects && count;
+    for(u32 i=0;i<(partial?count:1);++i){
+        const auto q=impl_->Rect(r,partial?rects[i]:vp);
+        if(q.x2<=q.x1 || q.y2<=q.y1) continue;
+        const bool full=q.x1==0 && q.y1==0 && q.x2==s32(r==impl_->screen ? impl_->width : r->width)
+                        && q.y2==impl_->Height(r);
+        if(!full){
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(q.x1,impl_->Height(r)-q.y2,q.x2-q.x1,q.y2-q.y1);
+        }
+        glClear(mask);
+        if(!full) glDisable(GL_SCISSOR_TEST);
     }
-    glDisable(GL_SCISSOR_TEST);
 }
 void D3D11Device::Swap(u32){
     if(!impl_->ready)return;
-    auto& d=*impl_; auto* bb=backBuffer();GLuint id=d.Target(bb).id;
-    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,d.width,d.height);
-    glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);
-    glDisable(GL_ALPHA_TEST);glDisable(GL_CULL_FACE);glDisable(GL_LIGHTING);glDisable(GL_FOG);
-    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
-    glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
-    glActiveTexture(GL_TEXTURE0);glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,id);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,d.filter==Filter::Nearest?GL_NEAREST:GL_LINEAR);
-    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
-    const float fit=std::min(float(d.width)/bb->width,float(d.height)/bb->height);
-    const float x=bb->width*fit/d.width,y=bb->height*fit/d.height;
-    glColor4f(1,1,1,1);glBegin(GL_TRIANGLE_STRIP);
-    glTexCoord2f(0,0);glVertex3f(-x,-y,0);glTexCoord2f(1,0);glVertex3f(x,-y,0);
-    glTexCoord2f(0,1);glVertex3f(-x,y,0);glTexCoord2f(1,1);glVertex3f(x,y,0);glEnd();
-    vglSwapBuffers(GL_FALSE);d.Sweep();
+    // The back buffer is vitaGL's display surface. No screen-sized FBO or blit.
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    vglSwapBuffers(GL_FALSE);
+    impl_->Sweep();
 }
 void D3D11Device::DrawVertices(u32 p,u32 start,u32 n){Draw(p,nullptr,n,start);}
 void D3D11Device::DrawIndexedVertices(u32 p,u32 n,const u16* data){if(data)Draw(p,data,n,0);}
@@ -249,23 +268,41 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     u64 lo=start,hi=u64(start)+count-1;
     if(list){lo=~u64(0);hi=0;for(u32 i=0;i<count;i++){lo=std::min(lo,u64(list[i])+baseVertex);hi=std::max(hi,u64(list[i])+baseVertex);}}
     if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536)return;
-    const u32 n=u32(hi-lo+1);d.vertices.resize(n);
+    const u32 n=u32(hi-lo+1);
+    const bool lit=!rhw&&hasN&&renderState[RS_LIGHTING];
+    d.positions.resize(n);
+    d.colors.resize(n);
+    if(lit) d.normals.resize(n);
+    if(tc) d.uv.resize(n);
+    const u32 stage=tc ? std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1) : 0;
+    const bool video=tc && textures[0] && textures[0]->format==0x24;
+    const float uScale=video ? 1.f/std::max(1u,textures[0]->width) : 1.f;
+    const float vScale=video ? 1.f/std::max(1u,textures[0]->height) : 1.f;
+    u32 uvOffset=0;
+    for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
     for(u32 i=0;i<n;++i){
-        auto& v=d.vertices[i];v={};const u8* p=streamSource->data.data()+size_t(lo+i)*streamStride;
-        std::memcpy(v.pos,p,rhw?16:12);p+=rhw?16:12;
-        if(!rhw)v.pos[3]=1;
+        auto* pos=d.positions[i].data();
+        auto* color=d.colors[i].data();
+        const u8* p=streamSource->data.data()+size_t(lo+i)*streamStride;
+        std::memcpy(pos,p,rhw?16:12);p+=rhw?16:12;
+        if(!rhw)pos[3]=1;
         if(fvf&32)p+=4;
-        if(hasN){std::memcpy(v.normal,p,12);p+=12;}
-        if(hasD){u32 a;std::memcpy(&a,p,4);Color(a,v.color);p+=4;}
-        else if(materialSet)std::memcpy(v.color,material.diffuse,16);
-        else std::fill(v.color,v.color+4,1.0f);
+        if(hasN){if(lit) std::memcpy(d.normals[i].data(),p,12);p+=12;}
+        if(hasD){u32 a;std::memcpy(&a,p,4);Color(a,color);p+=4;}
+        else if(materialSet)std::memcpy(color,material.diffuse,16);
+        else std::fill(color,color+4,1.0f);
         if(hasS)p+=4;
-        for(u32 t=0;t<tc;++t){std::memcpy(v.uv[t],p,4*dims[t]);p+=4*dims[t];}
+        if(tc){
+            auto* uv=d.uv[i].data();
+            if(dims[stage]==1) uv[1]=0;
+            std::memcpy(uv,p+uvOffset,4*std::min(2u,dims[stage]));
+            if(video){uv[0]*=uScale;uv[1]*=vScale;}
+        }
         if(rhw){
-            const float w=v.pos[3]!=0?1/v.pos[3]:1;
-            v.pos[0]=(2*(v.pos[0]-viewport.X)/std::max(1u,viewport.Width)-1)*w;
-            v.pos[1]=(1-2*(v.pos[1]-viewport.Y)/std::max(1u,viewport.Height))*w;
-            v.pos[2]=(2*v.pos[2]-1)*w;v.pos[3]=w;
+            const float w=pos[3]!=0?1/pos[3]:1;
+            pos[0]=(2*(pos[0]-viewport.X)/std::max(1u,viewport.Width)-1)*w;
+            pos[1]=(1-2*(pos[1]-viewport.Y)/std::max(1u,viewport.Height))*w;
+            pos[2]=(2*pos[2]-1)*w;pos[3]=w;
         }
     }
     GLenum mode=GL_TRIANGLES;
@@ -275,13 +312,19 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         case PT_TRIANGLEFAN:case PT_POLYGON:mode=GL_TRIANGLE_FAN;break;case PT_QUADLIST:break;default:return;}
     d.indices.clear();
     auto at=[&](u32 i){return u16((list?u64(list[i])+baseVertex:u64(start)+i)-lo);};
+    if(primitive==PT_QUADLIST && count<4) return;
     if(primitive==PT_QUADLIST){for(u32 i=0;i+3<count;i+=4)d.indices.insert(d.indices.end(),{at(i),at(i+1),at(i+2),at(i),at(i+2),at(i+3)});}
-    else {d.indices.resize(count);for(u32 i=0;i<count;++i)d.indices[i]=at(i);}
+    else if(list && lo!=baseVertex){
+        d.indices.resize(count);
+        for(u32 i=0;i<count;++i)d.indices[i]=at(i);
+    }
     // Create texture objects before binding the destination (FBO creation changes current target).
     glActiveTexture(GL_TEXTURE0);
     GLuint tex=d.GetTexture(textures[0]);
     auto* target=d.Bind(renderTarget);if(!target)return;
-    glViewport(viewport.X,s32(target->height)-s32(viewport.Y+viewport.Height),viewport.Width,viewport.Height);
+    const auto vp=d.Rect(target,{s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),
+                                  s32(viewport.Y+viewport.Height)});
+    glViewport(vp.x1,d.Height(target)-vp.y2,vp.x2-vp.x1,vp.y2-vp.y1);
     glDepthRangef(viewport.MinZ,viewport.MaxZ);
     auto* rs=renderState;
     Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);glDepthFunc(Compare(rs[RS_ZFUNC]));
@@ -301,7 +344,6 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glMatrixMode(GL_MODELVIEW);glLoadIdentity();
     if(!rhw){glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);glMultMatrixf(&transforms[TS_WORLD].m[0][0]);}
     // Fixed-function approximation of the original material and world-space light state.
-    const bool lit=!rhw&&hasN&&rs[RS_LIGHTING];
     Enable(GL_LIGHTING,lit);
     if(lit){
         float ambient[4];Color(rs[RS_AMBIENT],ambient);
@@ -327,7 +369,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
         for(;k<4;++k)glDisable(GL_LIGHT0+k);
         glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
-        glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,sizeof(Vertex),d.vertices[0].normal);
+        glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,0,d.normals.data());
     }
     const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
     Enable(GL_FOG,fog);
@@ -343,15 +385,15 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
         glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,textureState[0][TSS_COLOROP]==2?GL_REPLACE:GL_MODULATE);}
-    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,sizeof(Vertex),d.vertices[0].pos);
-    glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,sizeof(Vertex),d.vertices[0].color);
+    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,0,d.positions.data());
+    glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,d.colors.data());
     if(tex&&tc){
-        const u32 stage=std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1);
-        if(textures[0]->format==0x24)for(auto& v:d.vertices){
-            v.uv[stage][0]/=std::max(1u,textures[0]->width);v.uv[stage][1]/=std::max(1u,textures[0]->height);}
-        glEnableClientState(GL_TEXTURE_COORD_ARRAY);glTexCoordPointer(2,GL_FLOAT,sizeof(Vertex),d.vertices[0].uv[stage]);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2,GL_FLOAT,0,d.uv.data());
     }
-    glDrawElements(mode,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
+    if(!d.indices.empty()) glDrawElements(mode,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
+    else if(list) glDrawElements(mode,count,GL_UNSIGNED_SHORT,list);
+    else glDrawArrays(mode,0,count);
     if(tex&&tc)glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     if(lit)glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_VERTEX_ARRAY);++draws_;

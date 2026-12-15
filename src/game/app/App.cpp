@@ -265,6 +265,9 @@ bool App::PlayMovie(const char* name, [[maybe_unused]] u32 site) {   // orig: 0x
         std::snprintf(full, sizeof full, "%s-%s", name, ntsc ? "NTSC" : "PAL");   // "%s-%s" with DAT_002E7C10
         Sound().PauseAll();                           // Sound_PauseAll 0x000CAFD0
         if (movie->Open(full)) return true;           // 0x000EE2B0
+#ifdef FUT_VITA
+        Sound().ResumeAll();                          // optional MP4 absent or rejected
+#endif
     }
     movie.reset();                                    // (no Mem_CoalesceAll, and no Sound_ResumeAll after PauseAll)
     return false;

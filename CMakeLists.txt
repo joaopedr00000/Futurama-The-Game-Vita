@@ -131,7 +131,7 @@ add_library(fut_core STATIC
     src/game/app/LoadPanel.cpp
     src/game/app/MemoryCards.cpp
     src/game/app/MenuScene.cpp
-    src/game/app/MoviePlayer.cpp
+    $<IF:$<BOOL:${FUT_VITA}>,src/platform/sdl/VitaMovie.cpp,src/game/app/MoviePlayer.cpp>
     src/game/app/Options.cpp
     src/game/app/OptionsPanel.cpp
     src/game/app/PauseMenu.cpp
@@ -205,13 +205,13 @@ if(FUT_VITA)
         vitaGL vitashark SceShaccCgExt mathneon taihen_stub
         SceGxm_stub SceDisplay_stub SceCtrl_stub ScePower_stub SceAppMgr_stub
         SceSysmodule_stub SceShaccCg_stub SceCommonDialog_stub SceKernelDmacMgr_stub
-        SceAudio_stub SceAppUtil_stub SceLibKernel_stub ScePvf_stub ScePgf_stub
+        SceAvPlayer_stub SceAudio_stub SceAppUtil_stub SceLibKernel_stub ScePvf_stub ScePgf_stub
         jpeg freetype png16 z pthread m)
     vita_create_self(eboot.bin fut_vita UNSAFE)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.04 NAME "Futurama Vita (30 FPS test)")
+        VERSION 00.05 NAME "Futurama Vita (30 FPS test)")
     return()
 endif()
 

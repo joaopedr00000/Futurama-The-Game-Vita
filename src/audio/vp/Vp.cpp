@@ -251,7 +251,8 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     ++running_;
     const Format f = DecodeFormat(r.fmt);
     const bool stereo = f.stereo;
-    const u64 step = PitchStep(PitchValue(r));    // L9: the target registers apply from the frame's start
+    const s32 pitch = PitchValue(r);
+    const u64 step = pitch == 0 ? (1ull << 32) : PitchStep(pitch);    // L9: the target registers apply from the frame's start
     u8 bins[8];
     u16 att[8];
     SlotBins(r, bins);
@@ -281,6 +282,8 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     const u32 bits = hw_.interpolationBits;
     const bool streamVoice = (r.fmt & kFmtStream) != 0;
     for (u32 i = 0; i < kFrame; ++i) {
+        // 48 kHz streams at unity pitch need one fetch per channel, including at ADPCM block boundaries.
+        const bool fractional = u32(run.pos) != 0;
         u64 idx = run.pos >> 32;
         s32 s[2];
         if (streamVoice) {
@@ -288,7 +291,10 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
             idx = run.pos >> 32;
             const u32 seg = SslBase(r.ssl[run.ssl & 1]) + run.segment;
             for (u32 c = 0; c < (stereo ? 2u : 1u); ++c)
-                s[c] = Interpolate(StreamFetch(v, run, seg, idx, c), StreamFetch(v, run, seg, idx + 1, c), run.pos, bits);
+            {
+                const s32 sample = StreamFetch(v, run, seg, idx, c);
+                s[c] = fractional ? Interpolate(sample, StreamFetch(v, run, seg, idx + 1, c), run.pos, bits) : sample;
+            }
         } else if (idx > r.bufEbo) {
             if (!f.loop || r.bufLbo > r.bufEbo) {  // L8: a one-shot voice stops after its last sample
                 run.ended = true;
@@ -300,7 +306,10 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
         }
         if (!streamVoice)
             for (u32 c = 0; c < (stereo ? 2u : 1u); ++c)
-                s[c] = Interpolate(Fetch(v, run, idx, c, f), Fetch(v, run, idx + 1, c, f), run.pos, bits);
+            {
+                const s32 sample = Fetch(v, run, idx, c, f);
+                s[c] = fractional ? Interpolate(sample, Fetch(v, run, idx + 1, c, f), run.pos, bits) : sample;
+            }
         if (!stereo) s[1] = s[0];
         if (levels_)
             for (u32 c = 0; c < (stereo ? 2u : 1u); ++c) (hrtf ? levels_->fetched3D : levels_->fetched2D).Add(s[c], 0x8000);
@@ -336,7 +345,12 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
 void Vp::RenderFrame(Bins& out) {
     std::array<std::array<s64, kFrame>, kBins> acc{};
     running_ = 0;
-    for (u32 v = 0; v < kVoices; ++v) RenderVoice(v, runs_[v], acc);   // L10: one pass, voices in index order
+    for (u32 v = 0; v < kVoices; ++v) {
+        const VoiceState& voice = fe_.Voice(v);
+        // New generations must reset the cursor even if playback starts paused.
+        if (voice.generation != runs_[v].generation || (voice.on && !voice.paused && !runs_[v].ended))
+            RenderVoice(v, runs_[v], acc);
+    }
     for (u32 b = 0; b < kBins; ++b)
         for (u32 i = 0; i < kFrame; ++i) out[b][i] = BinValue(acc[b][i], fe_.Headroom(b));
     if (levels_) {

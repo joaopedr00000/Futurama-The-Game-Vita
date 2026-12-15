@@ -94,6 +94,10 @@ public:
     std::unique_ptr<MovieSubtitles> subtitles;        // +0x44
 
 private:
+#ifdef FUT_VITA
+    struct VitaPlayback;
+    std::unique_ptr<VitaPlayback> playback_;
+#endif
     s32 GetNextPacket(u8** packet, u32* nextSize);    // orig: 0x000EDC30
     s32 ReleasePreviousPacket(u32 nextSize);          // orig: 0x000EDEF0
     s32 AudioLanguage() const;                        // orig: 0x000EDC70

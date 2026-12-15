@@ -95,19 +95,29 @@ Resource* XD3DDevice::CreateVertexBuffer2(u32 length) {
     return r;
 }
 
-Resource* XD3DDevice::CreateTexture2(u32 width, u32 height, u32 levels, u32 usage, u32 format) {
-    Resource* r = NewResource(ResourceKind::kTexture);
-    r->width = width, r->height = height, r->levels = levels, r->format = format;
-    r->rendered = (usage & 1) != 0;
+static void AllocateTexels(Resource* r) {
+    const auto width=r->width, height=r->height, levels=r->levels, format=r->format;
     size_t bytes = 0;                                 // (every level in the format's layout)
     for (u32 l = 0, w = width, h = height; l < std::max(levels, 1u); ++l, w = std::max(w / 2, 1u), h = std::max(h / 2, 1u))
         bytes += LevelBytes(format, w, h);
     r->data.assign(bytes, 0);
+}
+
+Resource* XD3DDevice::CreateTexture2(u32 width, u32 height, u32 levels, u32 usage, u32 format) {
+    Resource* r = NewResource(ResourceKind::kTexture);
+    r->width = width, r->height = height, r->levels = levels, r->format = format;
+    r->rendered = (usage & 1) != 0;
+#ifndef FUT_VITA
+    AllocateTexels(r);
+#endif
     return r;
 }
 
 u8* XD3DDevice::LockRect(Resource* surface) {
     if (!surface || !surface->parent) return nullptr;
+#ifdef FUT_VITA
+    if (surface->parent->data.empty()) AllocateTexels(surface->parent);
+#endif
     const Resource& t = *surface->parent;
     ++surface->parent->revision;                      // (the caller writes the texels)
     size_t at = 0;                                    // the level's offset: the levels before it
@@ -145,7 +155,13 @@ void XD3DDevice::AddRef(Resource* r) {
     if (r) ++r->refs;
 }
 void XD3DDevice::Release(Resource* r) {
-    if (r && r->refs) --r->refs;
+    if (!r || !r->refs || --r->refs) return;
+#ifdef FUT_VITA
+    // The surface acquired its parent in GetSurfaceLevel2. Keep handle
+    // identity stable for state caches but release the backing bytes.
+    if (r->parent) Release(r->parent);
+    if (r->kind == ResourceKind::kTexture) std::vector<u8>().swap(r->data);
+#endif
 }
 
 void XD3DDevice::SetRenderTarget(Resource* color, Resource* depth) {

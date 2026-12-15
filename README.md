@@ -134,4 +134,51 @@ Have fun!
 
 ## PS Vita experimental port
 
-See [Vita build and game data instructions](docs/VITA.md). This target is experimental and not gameplay-validated.
+**Status: 00.05 — experimental, not yet gameplay-validated.** The desktop port's frame-perfect validation does not apply to the Vita backend. The game logic is compiled directly to ARMv7-A/Cortex-A9; there is no Xbox CPU emulator or virtual machine.
+
+See [Vita build and game data instructions](docs/VITA.md) for technical details, build commands and test procedures.
+
+### Installation and testing
+
+- Use your own original Xbox NTSC-U or PAL copy. No game data is bundled.
+- Recommended: extracted game files in `ux0:data/futurama/game/`, with `default.xbe` and the original directory structure. ISO alternative: `ux0:data/futurama/game.iso`.
+- Install the required vitaGL shader compiler module (`libshacccg.suprx` obtained from your own console).
+- Optional converted H.264/AAC movies go in `ux0:data/futurama/video/`. Missing MP4 movies are skipped in 00.05; the Vita build has no software XMV fallback. See the [conversion instructions](docs/VITA.md#build-0005--test-through-the-menu).
+- Logs: `ux0:data/futurama/boot.log`. Save the log before restarting, since it is overwritten at boot.
+- [Experimental CI builds](../../actions/workflows/vita.yml). A successful build is not a gameplay certification.
+
+### 00.05 changes
+
+| Area | Implementation |
+| --- | --- |
+| Graphics | Direct 960×544 output via vitaGL/sceGxm, logical 848×480 widescreen canvas, no intermediate full-screen blit, no MSAA |
+| Geometry | Pack only the required vertex attributes and avoid unnecessary index copies |
+| Textures | Lazy CPU allocation, direct original pixel uploads where supported, balanced surface/texture reference counts |
+| Audio | Simplified stereo voice mixer retaining pitch, playback positions, HRTF and stream notifications; Xbox DSP interpretation and room reverberation omitted on Vita |
+| Video | SceAvPlayer H.264 + AAC, GXM YUV surfaces; optional MP4 conversion on PC |
+| Timing | 30 FPS presentation cap; original 60 Hz fixed simulation step retained |
+| Diagnostics | Frame times, draw submissions, audio callback and mutex waits, sampled vitaGL memory peaks, system-wide per-core utilization |
+
+The 960×544 output contains 522,240 pixels versus 307,200 at 640×480 (+70%). Removing the intermediate full-screen copy may offset this cost; actual GPU time and sustained FPS still need measurement.
+
+### Hardware targets and unresolved work
+
+These are engineering targets, **not verified achievements**.
+
+| Requirement | Target / current status |
+| --- | --- |
+| CPU/GPU clocks | 500/222 MHz, manually configured by the user; observed in 00.04 retail log. Overclocking increases heat and may shorten hardware life. |
+| RAM | 381 MiB via optional [DMR](https://github.com/GrapheneCt/DMR); SFO requests 365 MiB and DMR requests +16 MiB. The 00.04 request failed with `0x8080201C`. 381 MiB not confirmed. |
+| VMEM | 112 MiB budget; sampled pool use is logged, full peak and allocation limits not certified. |
+| CPU cores | Four-core scheduling via [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) remains unimplemented. Current system-wide core counters do not prove title-specific utilization or fourth-core access. |
+| ARM NEON/VFP | Compiler tuning enabled; targeted SIMD optimization and before/after benchmarks still needed. |
+| Shaders | Original pixel shader, multi-stage texturing and default camera fidelity remain incomplete. |
+| Audio | Below 1 ms of audio work per rendered frame; new mixer not yet measured on hardware. |
+| Frame rate | Locked 30 FPS target (33.33 ms/frame); sustained gameplay performance unverified. |
+| Hardware testing | Menu, level loading, player control, camera, physics, interactions, saves, pause/resume, audio and full playthrough must be verified. |
+
+### Known issue and validation baseline
+
+Retail build 00.04 mounted the extracted assets, completed `App::Init` and continued running in the Intro context after the visible picture went black. The supplied log recorded up to 29.99 FPS but often approximately 14–20 FPS; audio callbacks took around 40–42 ms including mutex waits. The exact graphics failure and individual CPU/GPU costs were not isolated. Build 00.05 addresses suspected video, audio and graphics overhead, but its black-screen fix is not yet confirmed.
+
+Keep diagnostic results and known limitations documented here and in [docs/VITA.md](docs/VITA.md). Use [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), [psp2-tooling](https://github.com/Grarak/psp2-tooling) and [vita-agent-use](https://github.com/shoui520/vita-agent-use) for applicable build and device validation. The hardware bridge is not currently connected. [vkvita](https://github.com/DrDecki/vkvita) is not used: the source is a D3D8-style renderer, not Vulkan or SDL3 GPU. No stable Vita release should be claimed until real gameplay is validated.

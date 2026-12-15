@@ -129,7 +129,11 @@ private:
         bool ended = false;
         s32 hist[2][2] = {};                     // the last two fetched samples per channel (interpolation)
         u64 histIndex = ~0ull;                   // sample index of hist[*][1]
-        std::array<s32, 128> fir{};              // resampled mono input history for the HRTF FIR (ring)
+#if defined(FUT_VITA) && defined(__ARM_NEON)
+        std::array<s16, 160> fir{};              // reverse ring plus 32 mirrored samples for vector loads
+#else
+        std::array<s32, 128> fir{};
+#endif
         u32 firPos = 0;
         s32 lp[5] = {};                          // one-pole filter states (slots 0-3 direct, slot 4 room)
         s64 adpcmBlock = -1;

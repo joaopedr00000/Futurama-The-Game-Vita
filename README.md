@@ -134,7 +134,7 @@ Have fun!
 
 ## PS Vita experimental port
 
-**Status: 00.05 — experimental, not yet gameplay-validated.** The desktop port's frame-perfect validation does not apply to the Vita backend. The game logic is compiled directly to ARMv7-A/Cortex-A9; there is no Xbox CPU emulator or virtual machine.
+**Status: 00.06 — experimental, not yet gameplay-validated.** The desktop port's frame-perfect validation does not apply to the Vita backend. The game logic is compiled directly to ARMv7-A/Cortex-A9; there is no Xbox CPU emulator or virtual machine.
 
 See [Vita build and game data instructions](docs/VITA.md) for technical details, build commands and test procedures.
 
@@ -182,3 +182,5 @@ These are engineering targets, **not verified achievements**.
 Retail build 00.04 mounted the extracted assets, completed `App::Init` and continued running in the Intro context after the visible picture went black. The supplied log recorded up to 29.99 FPS but often approximately 14–20 FPS; audio callbacks took around 40–42 ms including mutex waits. The exact graphics failure and individual CPU/GPU costs were not isolated. Build 00.05 addresses suspected video, audio and graphics overhead, but its black-screen fix is not yet confirmed.
 
 Keep diagnostic results and known limitations documented here and in [docs/VITA.md](docs/VITA.md). Use [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), [psp2-tooling](https://github.com/Grarak/psp2-tooling) and [vita-agent-use](https://github.com/shoui520/vita-agent-use) for applicable build and device validation. The hardware bridge is not currently connected. [vkvita](https://github.com/DrDecki/vkvita) is not used: the source is a D3D8-style renderer, not Vulkan or SDL3 GPU. No stable Vita release should be claimed until real gameplay is validated.
+
+[00.06](docs/VITA.md#build-0006--level1-1-texture-upload) addresses a 00.05 retail crash during compressed texture allocation after the first Level1-1 movie was skipped. It also vectorizes the positional audio filter and fixes CPU mask reporting. Retail verification remains pending.

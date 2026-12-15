@@ -54,12 +54,12 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
         const u32 max = (1u << bits) - 1, x = (v & mask) >> shift;
         return static_cast<u8>((x * 255 + max / 2) / max);
     };
-    size_t at = 0;
-    for (u32 l = 0, w = r.width, h = r.height; l < std::max(r.levels, 1u); ++l, w = std::max(w / 2, 1u),
-                                                                          h = std::max(h / 2, 1u)) {
+    if (!r.width || !r.height || r.width > 4096 || r.height > 4096) return false;
+    {
+        const u32 w = r.width, h = r.height;
         const size_t bytes = LevelBytes(r.format, w, h);
-        if (at + bytes > r.data.size()) return false;
-        const u8* src = r.data.data() + at;
+        if (bytes > r.data.size()) return false;
+        const u8* src = r.data.data();
         if (block) {
             out.levels.emplace_back(src, src + bytes);
         } else {
@@ -86,7 +86,6 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
             }
             out.levels.push_back(std::move(rgba));
         }
-        at += bytes;
     }
     return true;
 }
@@ -148,18 +147,36 @@ struct D3D11Device::Impl {
             const auto* st=dynamic_cast<const ni::NiSourceTexture*>(static_cast<const ni::NiObject*>(r->source));
             const bool xbox=r->revision && !r->data.empty() && DecodeXboxTexels(*r,dt);
             if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return 0;
+            // Only level zero is sampled. Growing a compressed mip chain in
+            // vitaGL reallocates the destination of earlier GXM transfers.
+            const u32 w=dt.width, h=dt.height;
+            if (dt.levels.empty() || !w || !h || w>4096 || h>4096) return 0;
+            const auto& data=dt.levels.front();
+            const bool bc=dt.kind!=DecodedTexture::Kind::RGBA8;
+            const size_t bytes=bc ? ((w+3)/4)*((h+3)/4)*(dt.kind==DecodedTexture::Kind::BC1 ? 8u : 16u)
+                                  : w*h*4u;
+            if (data.size()!=bytes) return 0;
             if(!t.id) glGenTextures(1,&t.id);
+            if(!t.id) return 0;
             glBindTexture(GL_TEXTURE_2D,t.id);
-            u32 w=dt.width,h=dt.height;
-            for(size_t i=0;i<dt.levels.size();++i,w=std::max(1u,w/2),h=std::max(1u,h/2)){
-                auto& data=dt.levels[i];
-                if(dt.kind==DecodedTexture::Kind::RGBA8)
-                    glTexImage2D(GL_TEXTURE_2D,int(i),GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data.data());
-                else {
-                    GLenum fmt=dt.kind==DecodedTexture::Kind::BC1?GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
-                        dt.kind==DecodedTexture::Kind::BC2?GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-                    glCompressedTexImage2D(GL_TEXTURE_2D,int(i),fmt,w,h,0,data.size(),data.data());
+            if (!bc) {
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data.data());
+            } else {
+                const GLenum fmt=dt.kind==DecodedTexture::Kind::BC1?GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+                    dt.kind==DecodedTexture::Kind::BC2?GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+                // A sub-block dimension would make vitaGL request a zero-size transfer.
+                // Such textures have only one row or column of blocks, already in order.
+                const bool thin=w<4 || h<4;
+                glCompressedTexImage2D(GL_TEXTURE_2D,0,fmt,w,h,0,bytes,thin ? nullptr : data.data());
+                void* dst=vglGetTexDataPointer(GL_TEXTURE_2D);
+                if (!dst || (!thin && sceGxmTransferFinish()<0)) {
+                    std::fprintf(stderr,"[VMEM-bound][compressed upload failed] %ux%u bytes=%u\n",
+                                 unsigned(w),unsigned(h),unsigned(bytes));
+                    glDeleteTextures(1,&t.id);
+                    t.id=0;
+                    return 0;
                 }
+                if (thin) std::memcpy(dst,data.data(),bytes);
             }
         }
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);

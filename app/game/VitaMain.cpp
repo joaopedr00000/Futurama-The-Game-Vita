@@ -85,7 +85,7 @@ void LogCores() {
     if (start && now > start) {
         int busy[4] = {-1,-1,-1,-1}, low = 100, high = 0;
         for (unsigned i = 0; i < 4; ++i) {
-            if (!(info.activeCpuMask & previous.activeCpuMask & (1u << i))) continue;
+            if (!(info.activeCpuMask & previous.activeCpuMask & (0x10000u << i))) continue;
             const auto idle = info.cpuInfo[i].idleClock;
             const auto last = previous.cpuInfo[i].idleClock;
             if (idle < last) continue;
@@ -163,7 +163,7 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.05; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.06; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);

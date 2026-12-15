@@ -67,3 +67,11 @@ Run the standalone host checks from the repository root with GCC.
     ./vita-smoke
 
 On the console, check that play_s advances after the opening scenes, move, rotate the camera, interact, pause and resume. Check both HUD edges. Save boot.log before relaunching. Look for movie, cutscene, pause, card and missing fields if the timer stops. Compare audio_per_frame with 1 ms, lock waits, frame overruns and draws/frame. Kernel idle deltas are system-wide, with -1 for unavailable cores. A 60 percentage point gap is flagged for inspection. Pool peaks are samples and exclude OS and decoder allocations. DMR failed in the 00.04 log at 500/222 MHz. This build does not change clocks, install plugins or require a fourth core. GPU time, audio budget, full memory peaks and playability still require retail measurements.
+
+## Build 00.06 — Level1-1 texture upload
+
+Both 00.05 logs end after skipping 1-1-01-NTSC.mp4. Both dumps report main-thread data aborts in SceLibKernel. Only the complete dump has the relevant stack. Its stack scan includes gpu_alloc_compressed_texture, glCompressedTexImage2D and NiXBoxRenderer::DrawGeometry. The invalid write occurred during allocation. The scan cannot establish where memory first became corrupted.
+
+The [vitaGL upload implementation](https://github.com/Rinnegatamante/vitaGL/blob/master/source/utils/gpu_utils.c) can reallocate compressed storage as additional mip levels arrive. Vita now decodes and uploads only the base level used by GL_LINEAR, validates sizes, and waits for the GXM transfer before releasing the temporary source. Single rows or columns of compressed blocks with a dimension below four pixels use a direct copy. Synchronization can increase initial upload time. Check first entry and re-entry into the level with the original menu flow.
+
+The last 00.05 samples showed about 18 ms per 512 audio frames at 48 kHz, exceeding their 10.67 ms playback interval. The 31-tap positional filter now uses integer NEON multiply-accumulates with mirrored sample history. Isolated ARM comparisons matched 2,048 scalar results. Actual callback time and stability need a console run. CPU activity sampling now checks mask bits 16 through 19 as observed on firmware 3.60.

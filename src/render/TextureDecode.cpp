@@ -31,6 +31,11 @@ bool DecodePixelData(const ni::NiPixelData& pd, DecodedTexture& out, std::string
     if (pd.mips.empty()) return fail("no mip levels");
     out.width = pd.mips[0].width;
     out.height = pd.mips[0].height;
+#ifdef FUT_VITA
+    // GL_LINEAR samples only the base image. Bound sizes before 32-bit arithmetic.
+    if (!out.width || !out.height || out.width > 4096 || out.height > 4096)
+        return fail("invalid Vita texture dimensions");
+#endif
     const u32 fmt = pd.format.format;
     if (fmt == 4 || fmt == 5 || fmt == 6) {
         out.kind = fmt == 4 ? DecodedTexture::Kind::BC1 : fmt == 5 ? DecodedTexture::Kind::BC2 : DecodedTexture::Kind::BC3;
@@ -38,8 +43,11 @@ bool DecodePixelData(const ni::NiPixelData& pd, DecodedTexture& out, std::string
         for (const auto& m : pd.mips) {
             const u32 bw = (m.width + 3) / 4, bh = (m.height + 3) / 4;
             const size_t bytes = static_cast<size_t>(bw) * bh * blockBytes;
-            if (m.offset + bytes > pd.pixels.size()) break;
+            if (m.offset > pd.pixels.size() || bytes > pd.pixels.size() - m.offset) break;
             out.levels.emplace_back(pd.pixels.begin() + m.offset, pd.pixels.begin() + m.offset + bytes);
+#ifdef FUT_VITA
+            break;
+#endif
         }
         return !out.levels.empty() || fail("truncated DXT data");
     }
@@ -51,7 +59,7 @@ bool DecodePixelData(const ni::NiPixelData& pd, DecodedTexture& out, std::string
     out.kind = DecodedTexture::Kind::RGBA8;
     for (const auto& m : pd.mips) {
         const size_t count = static_cast<size_t>(m.width) * m.height;
-        if (m.offset + count * bytesPer > pd.pixels.size()) break;
+        if (m.offset > pd.pixels.size() || count * bytesPer > pd.pixels.size() - m.offset) break;
         std::vector<u8> rgba(count * 4);
         for (u32 y = 0; y < m.height; ++y)
             for (u32 x = 0; x < m.width; ++x) {
@@ -65,6 +73,9 @@ bool DecodePixelData(const ni::NiPixelData& pd, DecodedTexture& out, std::string
                 d[3] = Channel(pixel, masks[3], 0xFF);
             }
         out.levels.push_back(std::move(rgba));
+#ifdef FUT_VITA
+        break;
+#endif
     }
     return !out.levels.empty() || fail("truncated pixel data");
 }

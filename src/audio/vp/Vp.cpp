@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#if defined(FUT_VITA) && defined(__ARM_NEON)
+#include "audio/vp/VitaFir.h"
+#endif
 #include <cstring>
 
 namespace fut::audio::vp {
@@ -261,7 +264,7 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     for (u32 k = 0; k < 8; ++k) gain[k] = gain_[att[k]];
     // HRTF (3D voices): the HRIR entry's 31 tap pairs and the signed interaural delay (H: the upload 0x0024CB6A)
     const bool hrtf = r.hrtf != kNoHrtf;
-    s32 tapL[31] = {}, tapR[31] = {};
+    s16 tapL[32] = {}, tapR[32] = {};  // pad the 31-tap filter with a zero
     s32 itd = 0;
     if (hrtf) {
         const auto& w = fe_.Hrir(r.hrtf);
@@ -316,12 +319,20 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
         run.pos += step;
         s32 ear[2] = {s[0], s[0]};
         if (hrtf) {
+#if defined(FUT_VITA) && defined(__ARM_NEON)
+            const u32 pos = (0u - run.firPos) & 127;
+            run.fir[pos] = s16(s[0]);
+            if (pos < 32) run.fir[pos + 128] = s16(s[0]);
+            const s32 l = VitaFir(run.fir.data() + ((pos + delayL) & 127), tapL);
+            const s32 rr = VitaFir(run.fir.data() + ((pos + delayR) & 127), tapR);
+#else
             run.fir[run.firPos & 127] = s[0];
             s64 l = 0, rr = 0;
             for (u32 j = 0; j < 31; ++j) {
                 l += static_cast<s64>(tapL[j]) * run.fir[(run.firPos - j - delayL) & 127];
                 rr += static_cast<s64>(tapR[j]) * run.fir[(run.firPos - j - delayR) & 127];
             }
+#endif
             ++run.firPos;
             ear[0] = static_cast<s32>(l >> hw_.hrirShift);
             ear[1] = static_cast<s32>(rr >> hw_.hrirShift);

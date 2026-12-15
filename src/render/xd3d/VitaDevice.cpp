@@ -307,6 +307,17 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
         w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
 }
+void D3D11Device::LogResources() const {
+    uint64_t live[6]{}, dead[6]{};
+    unsigned count[6]{};
+    for(const auto& ptr:resources_){
+        const auto& r=*ptr;const auto k=unsigned(r.kind);if(k>=6)continue;
+        ++count[k];(r.refs?live[k]:dead[k])+=r.data.capacity();
+    }
+    constexpr const char* names[]={"vertex","index","texture","surface","palette","cube"};
+    for(unsigned k=0;k<6;++k)std::fprintf(stderr,"[diag][resource_ram] type=%s handles=%u live_capacity=%llu dead_capacity=%llu\n",names[k],count[k],(unsigned long long)live[k],(unsigned long long)dead[k]);
+    std::fprintf(stderr,"[diag][gpu_objects] texture_cache=%u staging_capacity=%u\n",unsigned(impl_->tex.size()),unsigned(impl_->positions.capacity()*sizeof(impl_->positions[0])+impl_->colors.capacity()*sizeof(impl_->colors[0])+impl_->normals.capacity()*sizeof(impl_->normals[0])+impl_->uv.capacity()*sizeof(impl_->uv[0])+impl_->uv1.capacity()*sizeof(impl_->uv1[0])+impl_->indices.capacity()*sizeof(u16)+impl_->rgba.capacity()));
+}
 void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;}
 void D3D11Device::SetFilter(Filter f){impl_->filter=f;}
 void D3D11Device::SetRenderScale(double f){impl_->scale=f>0?f:1;}

@@ -49,6 +49,9 @@ public:
     void SetRenderScale(double factor);
     double RenderScale() const;
     u32 draws() const { return draws_; }
+#ifdef FUT_VITA
+    void LogResources() const;
+#endif
 
     void Clear(u32 count, const D3DRECT* rects, u32 flags, u32 color, f32 z, u32 stencil) override;
     void Swap(u32 flags) override;

@@ -3,6 +3,8 @@
 // Inclusive scopes overlap: never sum a parent with its children.
 #ifdef FUT_VITA
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
+#include <initializer_list>
 #include <cstdio>
 #include <cstdint>
 #include <algorithm>

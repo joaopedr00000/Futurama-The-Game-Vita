@@ -28,6 +28,7 @@
 #include <vector>
 #include <cstdint>
 #include <malloc.h>
+#include <cstring>
 #include <system_error>
 #include <exception>
 #include <new>
@@ -56,6 +57,8 @@ void WaitUntil(u64 deadline) {
     }
 }
 void LogMemory(const char* phase) {
+    const auto gameHeap=mem::GetStats();
+    std::fprintf(stderr,"[diag][game_heap] phase=%s used=%u free=%u peak=%u low=%u high=%u (contained in host heap if allocated)\n",phase,gameHeap.bytesUsed,gameHeap.bytesFree,gameHeap.peakBytesUsed,gameHeap.lowCursor,gameHeap.highCursor);
     static u64 peakHeap = 0;
     const auto heap = mallinfo();
     const u64 used = static_cast<unsigned int>(heap.uordblks);
@@ -104,6 +107,18 @@ void LogCores() {
     start = now;
 }
 
+void LogMainThread(){
+    static u64 previous=0,last=0;
+    SceKernelThreadInfo info{};info.size=sizeof info;
+    const auto now=NowUs();
+    const int rc=sceKernelGetThreadInfo(sceKernelGetThreadId(),&info);
+    if(rc<0){std::fprintf(stderr,"[diag][main_thread] query_error=0x%X\n",unsigned(rc));return;}
+    u64 clocks=0;
+    static_assert(sizeof clocks==sizeof info.runClocks);
+    std::memcpy(&clocks,&info.runClocks,sizeof clocks);
+    if(last && clocks>=previous)std::fprintf(stderr,"[diag][main_thread] run_clock_delta=%llu interval_us=%llu cpu=%d last_cpu=%d preemptions=%u migrations=%d affinity=0x%X (raw kernel clocks, not GPU time)\n",(unsigned long long)(clocks-previous),(unsigned long long)(now-last),info.currentCpuId,info.lastExecutedCpuId,info.threadPreemptCount,info.changeCpuCount,unsigned(info.currentCpuAffinityMask));
+    previous=clocks;last=now;
+}
 void LogGraphicsMemory() {
     static size_t peakRam = 0, peakVram = 0;
     const size_t ram = vglMemTotal(VGL_MEM_RAM) - vglMemFree(VGL_MEM_RAM);
@@ -249,6 +264,7 @@ int main() try {
     vita_cpu::Main();
     Stage("game frame loop");
     LogCores();
+    LogMainThread();
     for(s32 f=0;;++f) {
         const u64 start = NowUs();
         const bool playing=app.Current()==app.ingame && app.ingame->Level() && app.ingame->Level()->session &&
@@ -286,6 +302,8 @@ int main() try {
                 double(device.draws()-lastDraws)/frames);
             lastDraws=device.draws();
             LogCores();
+            LogMainThread();
+            device.LogResources();
             LogGraphicsMemory();
             LogMemory("runtime");
             vita_diag::Report(frames);

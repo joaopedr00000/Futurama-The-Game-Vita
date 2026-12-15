@@ -14,6 +14,9 @@
 
 #include <string>
 #include <vector>
+#ifdef FUT_VITA
+#include <unordered_map>
+#endif
 
 namespace fut::fs {
 
@@ -58,6 +61,9 @@ public:
 private:
     std::vector<std::string> paths_;
     std::vector<ImgArchive> archives_;
+#ifdef FUT_VITA
+    mutable std::unordered_map<std::string,Hit> lookup_;
+#endif
 };
 
 }  // namespace fut::fs

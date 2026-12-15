@@ -199,7 +199,9 @@ struct SdlSoundBackend::Impl {
         Impl& d = *static_cast<Impl*>(userdata);
         if (additional <= 0) return;
 #ifdef FUT_VITA
-        static bool affinitySet=false; if(!affinitySet){vita_cpu::Audio();affinitySet=true;}
+        static std::atomic<int> affinityTid{-1};
+        const int tid=sceKernelGetThreadId();
+        if(affinityTid.exchange(tid,std::memory_order_relaxed)!=tid)vita_cpu::Audio();
         const u64 begin = SDL_GetTicksNS();
         u64 waiting = 0;
 #endif

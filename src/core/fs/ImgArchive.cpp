@@ -126,15 +126,25 @@ last_component:
 }
 
 void ArchiveSet::Add(std::string imgPath, ImgArchive archive) {
+    #ifdef FUT_VITA
+    lookup_.clear();
+    #endif
     paths_.push_back(std::move(imgPath));
     archives_.push_back(std::move(archive));
 }
 
 // orig: 0x0013FEA0 FindInArchives (first match in mount order)
 bool ArchiveSet::Find(const char* name, Hit& hit) const {
+#ifdef FUT_VITA
+    const auto it=lookup_.find(name);
+    if(it!=lookup_.end()){hit=it->second;return true;}
+#endif
     for (size_t i = 0; i < archives_.size(); ++i) {
         if (archives_[i].Find(name, hit.offset, hit.size)) {
             hit.archive = i;
+#ifdef FUT_VITA
+            if(lookup_.size()<4096)lookup_.emplace(name,hit);
+#endif
             return true;
         }
     }

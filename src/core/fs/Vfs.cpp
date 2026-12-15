@@ -157,8 +157,18 @@ bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) 
 #endif
     if (image_) {
         const Xdvdfs::Entry* e = image_->Find(path);
-        if (!e || e->directory || offset > e->size || size > e->size - offset) return false;
-        return size == 0 || image_->Read(e->offset + offset, out, size);
+        if (!e || e->directory || offset > e->size || size > e->size - offset) {
+#ifdef FUT_VITA
+            vita_diag::Error("iso",path.c_str(),"missing_or_range");
+#endif
+            return false;
+        }
+        const bool ok=size==0 || image_->Read(e->offset+offset,out,size);
+#ifdef FUT_VITA
+        if(ok)vita_diag::ioBytes+=size;else vita_diag::Error("iso",path.c_str(),"read_failed");
+        if(vita_diag::verbose)std::fprintf(stderr,"[diag][iso] path=%s offset=%llu bytes=%u ok=%d\n",path.c_str(),(unsigned long long)offset,unsigned(size),int(ok));
+#endif
+        return ok;
     }
     std::filesystem::path p;
 #ifdef FUT_VITA
@@ -170,7 +180,9 @@ bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) 
     }
     const int fd=sceIoOpen(p.string().c_str(),SCE_O_RDONLY,0);
     if(fd<0){resolved_.erase(path);vita_diag::Error("disc",path.c_str(),"open",fd);return false;}
-    bool ok=sceIoLseek(fd,static_cast<SceOff>(offset),SCE_SEEK_SET)>=0;
+    const auto seek=sceIoLseek(fd,static_cast<SceOff>(offset),SCE_SEEK_SET);
+    bool ok=seek>=0;
+    if(!ok)vita_diag::Error("disc",path.c_str(),"seek",int(seek));
     auto* dst=static_cast<u8*>(out);
     while(ok&&size){
         const int n=sceIoRead(fd,dst,std::min<size_t>(size,1u<<20));

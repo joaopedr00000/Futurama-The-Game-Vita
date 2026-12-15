@@ -10,6 +10,10 @@
 #include <fstream>
 #include <iterator>
 #include <system_error>
+#ifdef FUT_VITA
+#include <psp2/io/dirent.h>
+#include <psp2/io/stat.h>
+#endif
 
 namespace fut::game::app {
 
@@ -275,19 +279,50 @@ bool MemorySaveStorage::SignatureEnd(u32 h, std::array<u8, 20>& digest) {
 
 HostSaveStorage::HostSaveStorage(std::filesystem::path root) : root_(std::move(root)) {
     std::error_code ec;
-    std::filesystem::create_directories(root_, ec);
     std::vector<std::filesystem::path> dirs;
+#ifdef FUT_VITA
+    // Avoid libstdc++ filesystem directory iteration at the retail boot boundary.
+    sceIoMkdir(root_.string().c_str(),0777);
+    const auto fd=sceIoDopen(root_.string().c_str());
+    if(fd>=0) {
+        SceIoDirent entry{};
+        while(sceIoDread(fd,&entry)>0) {
+            const std::string name=entry.d_name;
+            if(name!="." && name!=".." && SCE_S_ISDIR(entry.d_stat.st_mode)) dirs.push_back(root_/name);
+            entry={};
+        }
+        sceIoDclose(fd);
+    } else std::fprintf(stderr,"[bandwidth-bound][save directory open failed] 0x%08X\n",unsigned(fd));
+    std::fprintf(stderr,"[boot][save scan] directories=%u\n",unsigned(dirs.size()));
+#else
+    std::filesystem::create_directories(root_, ec);
     for (const auto& e : std::filesystem::directory_iterator(root_, ec))
         if (e.is_directory()) dirs.push_back(e.path());
+#endif
     std::sort(dirs.begin(), dirs.end());              // (12 hex digits: the creation order)
     for (const std::filesystem::path& p : dirs) {
         Save s;
         s.dir = p.filename().string();
-        for (const auto& f : std::filesystem::directory_iterator(p, ec)) {
-            if (!f.is_regular_file()) continue;
-            std::ifstream in(f.path(), std::ios::binary);
+        std::vector<std::filesystem::path> files;
+#ifdef FUT_VITA
+        const auto fd=sceIoDopen(p.string().c_str());
+        if(fd>=0) {
+            SceIoDirent entry{};
+            while(sceIoDread(fd,&entry)>0) {
+                if(SCE_S_ISREG(entry.d_stat.st_mode)) files.push_back(p/entry.d_name);
+                entry={};
+            }
+            sceIoDclose(fd);
+        }
+#else
+        for(const auto& f:std::filesystem::directory_iterator(p,ec))
+            if(f.is_regular_file()) files.push_back(f.path());
+#endif
+        for(const auto& f:files) {
+            std::ifstream in(f, std::ios::binary);
+            if(!in) continue;
             std::vector<u8> data((std::istreambuf_iterator<char>(in)), {});
-            const std::string name = f.path().filename().string();
+            const std::string name=f.filename().string();
             if (name == "name.txt") {
                 for (size_t i = 0; i < data.size();) {   // UTF-8 -> UTF-16
                     u32 c = data[i++];

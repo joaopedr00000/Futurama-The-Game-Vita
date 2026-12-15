@@ -187,3 +187,13 @@ Keep diagnostic results and known limitations documented here and in [docs/VITA.
 
 
 [00.07](docs/VITA.md#build-0007) addresses stretched triangles and missing or dark surfaces reported during Level1-1. The 00.06 retail log reached 38.40 seconds of active play. Visual comparison and sustained performance on 00.07 remain unverified.
+
+## Build 00.08 — visual corruption and full campaign audit
+
+Retail video (16.7 s) demonstrates Fry moving in a loaded level with a visible HUD; surfaces have repeated colored block patterns and overlapping/incorrect materials. It does not demonstrate all stages or prove the source of corruption. The separate 00.07 boot log stops at save storage construction, so the boot scan now uses native sceIo directory enumeration. No saves are deleted or reset by this change.
+
+- Compressed BC1/2/3 textures are uploaded using explicit Y-first Morton block addressing into vitaGL's padded allocation, avoiding the asynchronous GXM transfer path. Bounds checks and rectangular/NPOT host tests cover the layout; retail comparison remains mandatory.
+- D3D8 color and alpha arguments, complement/alpha replication, texture factor, select/modulate/add/subtract/interpolation and scale are translated into the vitaGL combiner in the existing two-stage path. Unsupported register combiners, specular/temp arguments and additional stages remain approximations. No new full-screen pass.
+- In active gameplay, D-pad Left/Right map to Xbox White/Black (L2/R2 equivalent), Up/Down to R3/L3. The left analog remains movement and menus retain D-pad navigation. L/R remain the Xbox triggers; Select+L/R remains an alternative for White/Black. Physical click bits are sent even if a particular character does not use them.
+- The VFS audits all numbered regional Fut archives, including after a numbering gap, and reports every mounted archive and level-load error. All existing level code remains included; original game data must remain external and no all-level playthrough is claimed.
+- Inspired by Halo CE Vita's separate GPU/campaign validation and THUG/THUG2's native render/input paths. See https://github.com/BirchWoodGod/halo-ce-vita/blob/main/port/vita/README.md and https://github.com/iwannagooutside/thug2-vita. vitaGL's Y-first layout is documented by its texture_swizzler.cpp. This is an experimental correction, not a completed release.

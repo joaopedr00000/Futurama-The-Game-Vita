@@ -78,6 +78,29 @@ bool Vfs::Open(const std::string& source, std::string& error) {
             return false;
         }
     }
+    // Keep regional data consistent and audit every archive, even after a gap.
+#ifdef FUT_VITA
+    pal_ = Mount("sysPAL.img");
+    if (!pal_ && !Mount("sysNTSC.img")) {
+        error="missing system archive sysPAL.img/sysNTSC.img"; return false;
+    }
+    unsigned found=0;
+    char name[32];
+    for(unsigned n=0;n<100;++n) {
+        std::snprintf(name,sizeof name,pal_?"FutPAL%02u.img":"FutNTSC%02u.img",n);
+        u64 length=0;
+        if(!DiscFileSize(name,length)) continue;
+        if(!Mount(name)) {
+            std::fprintf(stderr,"[bandwidth-bound][archive table invalid] %s\n",name);
+            continue;
+        }
+        if(n!=found) std::fprintf(stderr,"[bandwidth-bound][archive numbering gap] mounted %s\n",name);
+        ++found;
+        std::fprintf(stderr,"[boot][archive] %s bytes=%llu\n",name,(unsigned long long)length);
+    }
+    if(!found) { error="no regional Fut*.img level archives"; return false; }
+    std::fprintf(stderr,"[boot][archive audit] region=%s level_archives=%u\n",pal_?"PAL":"NTSC",found);
+#else
     // orig: 0x000D2730.
     pal_ = Mount("sysPAL.img");
     if (!pal_) Mount("sysNTSC.img");
@@ -95,6 +118,7 @@ bool Vfs::Open(const std::string& source, std::string& error) {
     } else {
         pal_ = true;
     }
+#endif
     if (archives_.Count() == 0) {
         error = "no game archives (sys*.img / Fut*.img) on the disc";
         return false;

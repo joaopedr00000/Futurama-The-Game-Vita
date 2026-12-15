@@ -3,6 +3,8 @@
 #include "render/xd3d/D3D11Device.h"
 #include "engine/ni/NiObjects.h"
 #include "render/TextureDecode.h"
+#include "render/xd3d/VitaSwizzleBC.h"
+#include <bit>
 #include <vitaGL.h>
 #include <algorithm>
 #include <array>
@@ -27,6 +29,58 @@ GLenum Stencil(u32 v) {
 GLenum BlendEquation(u32 v) {
     switch(v) {case 0x800a:case 0x800b:case 0x8007:case 0x8008:return v;default:return GL_FUNC_ADD;}
 }
+
+// Map the game's D3D8 texture-stage arguments rather than assuming every layer
+// multiplies texture and diffuse. Supported combinations fit one GPU pass.
+GLenum ArgSource(u32 a) {
+    switch(a&15u) {
+    case 0:return GL_PRIMARY_COLOR;
+    case 1:return GL_PREVIOUS;
+    case 2:return GL_TEXTURE;
+    case 3:return GL_CONSTANT;
+    default:return GL_PREVIOUS; // specular/temp require a custom shader
+    }
+}
+GLenum ArgOperand(u32 a,bool alpha) {
+    const bool complement=a&0x10, replicate=alpha||(a&0x20);
+    return replicate?(complement?GL_ONE_MINUS_SRC_ALPHA:GL_SRC_ALPHA):
+                     (complement?GL_ONE_MINUS_SRC_COLOR:GL_SRC_COLOR);
+}
+void Combiner(const u32* ts,u32 factor) {
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_COMBINE);
+    float constant[4]; Color(factor,constant);
+    glTexEnvfv(GL_TEXTURE_ENV,GL_TEXTURE_ENV_COLOR,constant);
+    for(bool alpha : {false,true}) {
+        const u32 op=ts[alpha?TSS_ALPHAOP:TSS_COLOROP];
+        u32 a=ts[alpha?TSS_ALPHAARG1:TSS_COLORARG1];
+        u32 b=ts[alpha?TSS_ALPHAARG2:TSS_COLORARG2];
+        u32 z=ts[alpha?TSS_ALPHAARG0:TSS_COLORARG0];
+        GLenum mode=GL_REPLACE; int scale=1;
+        switch(op) {
+        case 1:a=1;break; // disabled alpha retains current
+        case 2:break;
+        case 3:a=b;break;
+        case 4:case 5:case 6:mode=GL_MODULATE;scale=op==5?2:op==6?4:1;break;
+        case 7:mode=GL_ADD;break;
+        case 8:case 9:mode=GL_ADD_SIGNED;scale=op==9?2:1;break;
+        case 10:mode=GL_SUBTRACT;break;
+        case 12:case 13:case 14:case 15:mode=GL_INTERPOLATE;z=(op==12?0:op==13?1:op==14?2:3)|0x20;break;
+        case 22:if(!alpha)mode=GL_DOT3_RGB;break;
+        case 24:mode=GL_INTERPOLATE;break;
+        default:break; // remaining Xbox register combiners need a custom program
+        }
+        glTexEnvi(GL_TEXTURE_ENV,alpha?GL_COMBINE_ALPHA:GL_COMBINE_RGB,mode);
+        glTexEnvi(GL_TEXTURE_ENV,alpha?GL_ALPHA_SCALE:GL_RGB_SCALE,scale);
+        const GLenum sources[2][3]={{GL_SRC0_RGB,GL_SRC1_RGB,GL_SRC2_RGB},{GL_SRC0_ALPHA,GL_SRC1_ALPHA,GL_SRC2_ALPHA}};
+        const GLenum operands[2][3]={{GL_OPERAND0_RGB,GL_OPERAND1_RGB,GL_OPERAND2_RGB},{GL_OPERAND0_ALPHA,GL_OPERAND1_ALPHA,GL_OPERAND2_ALPHA}};
+        const u32 args[]={a,b,z};
+        for(int i=0;i<3;++i) {
+            glTexEnvi(GL_TEXTURE_ENV,sources[alpha][i],ArgSource(args[i]));
+            glTexEnvi(GL_TEXTURE_ENV,operands[alpha][i],ArgOperand(args[i],alpha));
+        }
+    }
+}
+
 bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
     struct Masks { u32 a, r, g, b, bytes; };
     Masks m{};
@@ -75,7 +129,9 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
             for (u32 y = 0; y < h; ++y) {
                 u32 xoff = 0;
                 for (u32 x = 0; x < w; ++x) {
-                    const u8* p = src + size_t(xoff | yoff) * m.bytes;
+                    const size_t off=size_t(xoff | yoff)*m.bytes;
+                    if(off+m.bytes>bytes) return false;
+                    const u8* p = src + off;
                     const u32 v = m.bytes == 2 ? u32(p[0] | p[1] << 8) : u32(p[0] | p[1] << 8 | p[2] << 16 | u32(p[3]) << 24);
                     u8* d = &rgba[(size_t(y) * w + x) * 4];
                     d[0] = channel(v, m.r, 0), d[1] = channel(v, m.g, 0), d[2] = channel(v, m.b, 0);
@@ -165,19 +221,17 @@ struct D3D11Device::Impl {
             } else {
                 const GLenum fmt=dt.kind==DecodedTexture::Kind::BC1?GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
                     dt.kind==DecodedTexture::Kind::BC2?GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-                // A sub-block dimension would make vitaGL request a zero-size transfer.
-                // Such textures have only one row or column of blocks, already in order.
-                const bool thin=w<4 || h<4;
-                glCompressedTexImage2D(GL_TEXTURE_2D,0,fmt,w,h,0,bytes,thin ? nullptr : data.data());
+                const unsigned blockBytes=dt.kind==DecodedTexture::Kind::BC1?8:16;
+                const size_t padded=size_t(std::bit_ceil((w+3)/4))*std::bit_ceil((h+3)/4)*blockBytes;
+                // Allocate the GPU's compressed storage; write the explicit block
+                // layout synchronously. No transient GPU transfer source or NPOT stride guess.
+                glCompressedTexImage2D(GL_TEXTURE_2D,0,fmt,w,h,0,bytes,nullptr);
                 void* dst=vglGetTexDataPointer(GL_TEXTURE_2D);
-                if (!dst || (!thin && sceGxmTransferFinish()<0)) {
-                    std::fprintf(stderr,"[VMEM-bound][compressed upload failed] %ux%u bytes=%u\n",
-                                 unsigned(w),unsigned(h),unsigned(bytes));
-                    glDeleteTextures(1,&t.id);
-                    t.id=0;
-                    return 0;
+                if(!VitaSwizzleBC(dst,padded,data.data(),data.size(),w,h,blockBytes)) {
+                    std::fprintf(stderr,"[VMEM-bound][compressed upload rejected] %ux%u bytes=%u\n",unsigned(w),unsigned(h),unsigned(bytes));
+                    glDeleteTextures(1,&t.id); t.id=0; return 0;
                 }
-                if (thin) std::memcpy(dst,data.data(),bytes);
+
             }
         }
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
@@ -256,6 +310,7 @@ void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z
     const GLbitfield mask=(flags&0xf0?GL_COLOR_BUFFER_BIT:0)|(flags&1?GL_DEPTH_BUFFER_BIT:0)|(flags&2?GL_STENCIL_BUFFER_BIT:0);
     const D3DRECT vp={s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),s32(viewport.Y+viewport.Height)};
     if(!mask) return;
+    glDisable(GL_SCISSOR_TEST);
     const bool partial=rects && count;
     for(u32 i=0;i<(partial?count:1);++i){
         const auto q=impl_->Rect(r,partial?rects[i]:vp);
@@ -311,7 +366,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     // must not use an unrelated base UV set as a substitute.
     const bool second=tc && textures[0] && textures[1] && set1<tc &&
         !ts1[TSS_TEXTURETRANSFORMFLAGS] && textureState[0][TSS_COLOROP]!=1 &&
-        (op1==2 || op1==4 || op1==5 || op1==7 || op1==14);
+        (op1>=2 && op1<=24);
     if(tc) d.uv.resize(n);
     if(second) d.uv1.resize(n);
     const u32 stage=tc ? std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1) : 0;
@@ -395,6 +450,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     // Create texture objects before binding the destination (FBO creation changes current target).
     glActiveTexture(GL_TEXTURE0);
+    glClientActiveTexture(GL_TEXTURE0);
     GLuint tex=tc && textureState[0][TSS_COLOROP]!=1 ? d.GetTexture(textures[0]) : 0;
     GLuint tex1=tex && second ? d.GetTexture(textures[1]) : 0;
     auto* target=d.Bind(renderTarget);if(!target)return;
@@ -480,7 +536,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glActiveTexture(GL_TEXTURE0);Enable(GL_TEXTURE_2D,tex&&tc);glBindTexture(GL_TEXTURE_2D,tex);
     if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
-        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,textureState[0][TSS_COLOROP]==2?GL_REPLACE:GL_MODULATE);}
+        Combiner(textureState[0],rs[RS_TEXTUREFACTOR]);}
     glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,0,d.positions.data());
     glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,d.colors.data());
     if(tex&&tc){
@@ -494,19 +550,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glBindTexture(GL_TEXTURE_2D,tex1);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(ts1[TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(ts1[TSS_ADDRESSV]));
-        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_COMBINE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_RGB,op1==7 ? GL_ADD : op1==14 ? GL_INTERPOLATE :
-                  op1==2 ? GL_REPLACE : GL_MODULATE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_RGB_SCALE,op1==5 ? 2 : 1);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SRC0_RGB,GL_TEXTURE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SRC1_RGB,GL_PREVIOUS);
-        if(op1==14) {
-            glTexEnvi(GL_TEXTURE_ENV,GL_SRC2_RGB,GL_TEXTURE);
-            glTexEnvi(GL_TEXTURE_ENV,GL_OPERAND2_RGB,GL_SRC_ALPHA);
-        }
-        glTexEnvi(GL_TEXTURE_ENV,GL_COMBINE_ALPHA,ts1[TSS_ALPHAOP]==4 ? GL_MODULATE : GL_REPLACE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SRC0_ALPHA,ts1[TSS_ALPHAOP]==3 ? GL_PREVIOUS : GL_TEXTURE);
-        glTexEnvi(GL_TEXTURE_ENV,GL_SRC1_ALPHA,GL_PREVIOUS);
+        Combiner(ts1,rs[RS_TEXTUREFACTOR]);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2,GL_FLOAT,0,d.uv1.data());
         glActiveTexture(GL_TEXTURE0);

@@ -262,7 +262,15 @@ bool IngameContext::LoadLevel(const char* levelName) {   // orig: 0x0002A760
         app_.EndLevel(*level_->level, next, seconds);
     };
     level_->level->setAppLevelName = [this](const char* name) { app_.SetLevelName(name); };   // 0x000A23D0
-    if (!game::LoadLevel(levelName, std::move(o), *level_)) return false;   // Session::Start 0x000C2340
+#ifdef FUT_VITA
+    std::fprintf(stderr,"[boot][level start] %s\n",levelName);
+#endif
+    if (!game::LoadLevel(levelName, std::move(o), *level_)) {
+#ifdef FUT_VITA
+        std::fprintf(stderr,"[bandwidth-bound][level load failed; cause not attributed] %s: %s\n",levelName,level_->error.c_str());
+#endif
+        return false;
+    }   // Session::Start 0x000C2340
     idleTime = 0;
     return true;
 }

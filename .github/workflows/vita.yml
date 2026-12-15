@@ -6,6 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
+  host-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host regression checks
+        run: |
+          g++ -std=c++20 -O2 -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_smoke.cpp src/render/xd3d/XD3DDevice.cpp src/render/xd3d/XD3DTypes.cpp src/core/XbeImage.cpp src/engine/ni/ScreenCanvas.cpp -Wl,--gc-sections -o vita-smoke
+          ./vita-smoke
   build:
     runs-on: ubuntu-latest
     container: vitasdk/vitasdk:2026.08

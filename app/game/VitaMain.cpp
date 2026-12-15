@@ -6,8 +6,10 @@
 #include "engine/ni/ScreenCanvas.h"
 #include "game/app/App.h"
 #include "game/app/Contexts.h"
+#include "game/app/Breakdown.h"
 #include "game/app/MemoryCards.h"
 #include "game/app/PauseMenu.h"
+#include "game/input/VitaExtraButtons.h"
 #include "game/app/SaveStorage.h"
 #include "game/sound/GameSound.h"
 #include "game/text/TextObject.h"
@@ -133,7 +135,7 @@ void LogProgress(const game::app::App& app) {
         missing && request->path ? request->path->c_str() : "-");
 }
 
-input::GamepadState ReadPad() {
+input::GamepadState ReadPad(bool gameplay) {
     SceCtrlData p{};
     input::GamepadState s{};
     if (sceCtrlPeekBufferPositive(0, &p, 1) <= 0) return s;
@@ -154,6 +156,7 @@ input::GamepadState ReadPad() {
     auto axis=[](int a){return s16(std::clamp((a-128)*256,-32768,32767));};
     s.thumbLX=axis(p.lx); s.thumbLY=axis(255-p.ly);
     s.thumbRX=axis(p.rx); s.thumbRY=axis(255-p.ry);
+    input::VitaExtraButtons(s,gameplay);
     return s;
 }
 int Fail(const std::string& s) { std::fprintf(stderr,"BOOT ERROR: %s\n",s.c_str()); return 1; }
@@ -163,7 +166,7 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.07; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.08; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
@@ -243,7 +246,10 @@ int main() try {
     LogCores();
     for(s32 f=0;;++f) {
         const u64 start = NowUs();
-        pad=ReadPad(); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
+        const bool playing=app.Current()==app.ingame && app.ingame->Level() && app.ingame->Level()->session &&
+            app.ingame->Level()->session->IsReady() && !(app.pause && app.pause->shown) &&
+            !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
+        pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
         const auto* previous = app.Current();
         if(!app.Frame()) break;
         if(f==0 || previous!=app.Current()) LogProgress(app);

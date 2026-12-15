@@ -1,5 +1,7 @@
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"
+#include "render/xd3d/VitaSwizzleBC.h"
+#include "game/input/VitaExtraButtons.h"
 #include "render/nixbox/VitaTriangles.h"
 #include "engine/ni/ScreenCanvas.h"
 #include "render/xd3d/XD3DDevice.h"
@@ -82,7 +84,30 @@ static void Graphics() {
     }
 }
 
+static void TextureBlocks() {
+    using render::xd3d::VitaSwizzleBC;
+    for(unsigned b:{8u,16u}) {
+        unsigned char src[8*16]{},dst[8*16]{};
+        for(unsigned i=0;i<8;++i) for(unsigned j=0;j<b;++j)src[i*b+j]=i+1;
+        assert(VitaSwizzleBC(dst,8*b,src,8*b,16,8,b));
+        const unsigned order[]={1,5,2,6,3,7,4,8};
+        for(unsigned i=0;i<8;++i)assert(dst[i*b]==order[i]);
+        assert(!VitaSwizzleBC(dst,8*b-1,src,8*b,16,8,b));
+        assert(VitaSwizzleBC(dst,8*b,src,6*b,12,8,b));
+        assert(dst[6*b]==3 && dst[7*b]==6);
+    }
+}
+static void PhysicalControls() {
+    input::GamepadState s{};
+    s.buttons=15; s.analog[6]=255;
+    input::VitaExtraButtons(s,false);
+    assert(s.buttons==15 && s.analog[4]==0);
+    input::VitaExtraButtons(s,true);
+    assert(s.buttons==0xc0 && s.analog[4]==255 && s.analog[5]==255 && s.analog[6]==255);
+}
 int main() {
+    TextureBlocks();
+    PhysicalControls();
     Audio();
     Geometry();
     Graphics();

@@ -3,11 +3,14 @@
 #include "core/fs/Vfs.h"
 #include "game/app/App.h"
 #include "game/app/Contexts.h"
+#include "game/app/Frontend.h"
 #include "game/app/Breakdown.h"
 #include "game/app/MemoryCards.h"
 #include "game/app/PauseMenu.h"
 #include "game/object/Character.h"
 #include "game/object/GenericNpc.h"
+#include "game/object/Pickup.h"
+#include "game/defs/Defs.h"
 #include "game/level/Session.h"
 #include "game/level/Stage.h"
 #include "game/level/Camera.h"
@@ -41,6 +44,9 @@ class Pilot {
     int lastLives=-1;
     unsigned retries=0;
     u64 sinceLevel=0,lastReport=0,lastMove=0,lastPlan=0,lastPulse=0,session=0;
+    u64 contextSince=0;
+    std::string contextName;
+    bool deathScheduled=false;
     bool havePos=false,halted=false;
     FILE* trace=nullptr;
     // Dijkstra over actual map AI links. All mutable state belongs to this driver.
@@ -92,6 +98,14 @@ class Pilot {
         };
         for(auto& st:l.stages)if(st&&st->IsLoaded()){
             for(auto& wp:st->waypoints)consider(wp.position,st->name+"/"+wp.name,st.get()==l.currentStage?0.f:15.f);
+            for(auto* obj=st->NextObject(nullptr);obj;obj=st->NextObject(obj)){
+                auto* pickup=dynamic_cast<const game::Pickup*>(obj);
+                if(!pickup||!pickup->CanCollect())continue;
+                const std::string name=pickup->def?pickup->def->name:"pickup";
+                const auto point=pickup->GetWorldPosition();
+                const float bias=(name=="hammer"||name.find("nibbler")!=std::string::npos)?-12.f:-1.f;
+                consider(point,st->name+"/pickup/"+name+"/"+std::to_string(pickup->id),bias);
+            }
         }
         if(l.triggers)for(auto& rec:l.triggers->records){
             if(!rec||!rec->target||(rec->kind!=3&&rec->kind!=4&&rec->kind!=6))continue;
@@ -148,6 +162,8 @@ public:
         const auto* l=loaded?loaded->level.get():nullptr;
         const bool ready=loaded&&loaded->session&&loaded->session->IsReady();
         const auto* current=app.Current();
+        const std::string ctxName=current?current->name:"none";
+        if(contextName!=ctxName){contextName=ctxName;contextSince=now;deathScheduled=false;}
         if(l && l->name!=level){
             level=l->name;visited.insert(level);stage.clear();targets.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
             std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
@@ -207,19 +223,24 @@ public:
                     action="navigate";
                     // Xbox action 0x18 is B in this engine, not A.
                     if(player.OnGround()&&(q.y-pos.y>0.6f||now-lastMove>1800000)){press(1);action="jump_recovery";}
-                    else if(player.lockTarget&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
+                    else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
                     else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<4.f){press(2);action="test_interaction";}
                 }else {action="no_route";}
             }else action="script_control";
-            if(havePos&&now-lastMove>45000000 && !app.LevelName()[0])Advance(app,"no_movement");
-            else if(now-sinceLevel>180000000 && !app.LevelName()[0])Advance(app,"level_time_limit");
+            if((!havePos||goalName.empty())&&now-lastMove>45000000 && !app.LevelName()[0])Advance(app,"no_movement");
+            else if(sinceLevel && now-sinceLevel>180000000 && !app.LevelName()[0])Advance(app,"level_time_limit");
         }else if(current!=app.ingame){
             action="context_wait";press(0);
             // Leave the normal death sequence alone; once in frontend enter the
             // next audit level through the original context transition.
-            if(current&&current->name=="Frontend"&&now-lastPlan>1000000){
-                if(Advance(app,"frontend_after_death"))app.RequestContext("Ingame",0);
-                lastPlan=now;
+            if(current==app.death && app.death && !deathScheduled){
+                deathScheduled=true;
+                if(Advance(app,"game_over"))app.death->next=app.ingame;
+            }else if(current==app.frontend && app.frontend && app.frontend->started && now-contextSince>1000000 && !app.LevelName()[0]){
+                if(Advance(app,"frontend_after_death")){
+                    app.RequestContext("Ingame",0);
+                    app.frontend->stay=false;
+                }
             }
         }
         if(now-lastReport>=1000000){

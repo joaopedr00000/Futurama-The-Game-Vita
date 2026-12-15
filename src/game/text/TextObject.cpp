@@ -1,5 +1,6 @@
 // The screen text object; see TextObject.h.
 #include "game/text/TextObject.h"
+#include "game/text/VitaPrompts.h"
 
 #include "engine/ni/NiCull.h"
 #include "engine/ni/NiRenderer.h"
@@ -48,6 +49,9 @@ Font* CreateFont(u32 id, const TextObject::ReadFileFn& readFile) {   // orig: Fo
             f->texture = dynamic_cast<ni::NiTexture*>(s.ResolveLink(s.TopLevelLinks()[0]));
     }
     f->haveGlyphs = readFile && readFile("fonts/Latin1.fnt", f->glyphs);
+#ifdef FUT_VITA
+    if(f->haveGlyphs) VitaPromptAtlas(f->texture,f->glyphs);
+#endif
     Fonts().insert(Fonts().begin(), std::move(f));    // (the ctor's prepend)
     return Fonts().front().get();
 }

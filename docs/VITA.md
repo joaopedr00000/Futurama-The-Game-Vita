@@ -110,3 +110,6 @@ Additional 00.09 diagnostics: native game allocator used/free/peak, per-resource
 ## 00.10 — CPU and storage overhead
 
 Retail 00.09 confirmed fourth-core capability, but the supplied log ends in save scanning before frame profiling. Native ARM packaging succeeded; host-smoke failed due to an unused Vita-only include, now removed. 00.10 uses native save reads with file-level error logs (existing files retained), caches identical texture combiner states within each frame, precomputes channel expansion LUTs for texture decode and retains up to 12 read-only disc descriptors with positioned reads. No changes to original level scripts, graphics resolution or 30 FPS target. Runtime speedup and save loading still require testing. PlayStation glyph replacement is tracked separately: Kenney Input Prompts (CC0), https://kenney.nl/assets/input-prompts; original font atlas mapping must be validated before replacing glyphs. No claim of completed glyph integration.
+
+### PlayStation button glyphs (00.10)
+The CC0 Kenney PNGs are packaged. The optional `dump_buttons` flag exports the local font atlas and glyph rectangles. A verified `button_map.txt` enables replacement; no default mapping is guessed. See [prompt asset notes](../assets/vita/prompts/README.md). Integration is not retail-validated.

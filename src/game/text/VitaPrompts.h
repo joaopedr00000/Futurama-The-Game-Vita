@@ -53,8 +53,7 @@ inline bool ExpandPromptBC(render::DecodedTexture& a){
 inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vector<u8>& glyphs,bool gameplay){
 #if defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_SIMPLIFIED_WRITE_SUPPORTED)
     SceIoStat st{};
-    const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0 ||
-        sceIoGetstat("ux0:data/futurama/font_atlas.png",&st)<0;
+    const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0;
     const bool mapped=sceIoGetstat("ux0:data/futurama/button_map.txt",&st)>=0;
     if((!dump || gameplay) && !mapped)return; // zero texture-decode overhead during normal boot
     LatinGlyphTable table;

@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include <cctype>
+#include <map>
 namespace fut::vita_lab {
 using ni::NiPoint3;
 inline float Dist(const NiPoint3& a,const NiPoint3& b){
@@ -43,6 +44,10 @@ class Pilot {
     float lastHealth=0;
     int lastLives=-1;
     unsigned retries=0;
+    float closestGoal=std::numeric_limits<float>::infinity();
+    u64 goalProgress=0,interactionSince=0,nextDecision=0;
+    std::map<std::string,unsigned> attempts;
+    std::string objectiveKind;
     u64 sinceLevel=0,lastReport=0,lastMove=0,lastPlan=0,lastPulse=0,session=0;
     u64 contextSince=0;
     std::string contextName;
@@ -88,12 +93,18 @@ class Pilot {
         return true;
     }
     bool Choose(const game::LevelData& l,const NiPoint3& p){
+        if(Now()<nextDecision)return false;
+        nextDecision=Now()+350000;
         float best=std::numeric_limits<float>::infinity();std::string key;
         auto consider=[&](const NiPoint3& q,const std::string& k,float bias){
+            std::string lower=k;for(auto& ch:lower)ch=char(std::tolower(static_cast<unsigned char>(ch)));
+            if(lower.find("cam")!=std::string::npos||lower.find("spawn")!=std::string::npos||lower.find("respawn")!=std::string::npos)return;
+            bool interactive=lower.find("trigger/")==0 || lower.find("/pickup/")!=std::string::npos;
+            const auto tried=attempts.find(k);if(tried!=attempts.end()&&tried->second>=3)return;
             if(!Finite(q)||targets.count(k))return;
             float dist=Dist(p,q);
-            if(dist<1.25f){targets.insert(k);return;}
-            float score=dist+std::fabs(q.y-p.y)*2.f+bias;
+            if(dist<1.25f && !interactive){targets.insert(k);return;}
+            float score=dist+std::fabs(q.y-p.y)*2.f+bias+(tried==attempts.end()?0.f:25.f*tried->second);
             if(score<best){best=score;goal=q;key=k;}
         };
         for(auto& st:l.stages)if(st&&st->IsLoaded()){
@@ -103,7 +114,8 @@ class Pilot {
                 if(!pickup||!pickup->CanCollect())continue;
                 const std::string name=pickup->def?pickup->def->name:"pickup";
                 const auto point=pickup->GetWorldPosition();
-                const float bias=(name=="hammer"||name.find("nibbler")!=std::string::npos)?-12.f:-1.f;
+                const bool required=name.find("hammer")!=std::string::npos||name.find("tool")!=std::string::npos||name.find("key")!=std::string::npos;
+                const float bias=required?-80.f:(name.find("nibbler")!=std::string::npos?-12.f:5.f);
                 consider(point,st->name+"/pickup/"+name+"/"+std::to_string(pickup->id),bias);
             }
         }
@@ -112,15 +124,16 @@ class Pilot {
             std::string name=rec->name;
             for(auto& ch:name)ch=char(std::tolower(static_cast<unsigned char>(ch)));
             if(name.find("exit")!=std::string::npos||name.find("end")!=std::string::npos||name.find("switch")!=std::string::npos||
-                name.find("button")!=std::string::npos||name.find("hammer")!=std::string::npos||name.find("door")!=std::string::npos)
-                consider(l.triggers->Position(*rec),"trigger/"+rec->name,-2.f);
+                name.find("button")!=std::string::npos||name.find("hammer")!=std::string::npos||name.find("door")!=std::string::npos||name.find("locker")!=std::string::npos||name.find("tool")!=std::string::npos||name.find("key")!=std::string::npos||name.find("fan")!=std::string::npos||name.find("rack")!=std::string::npos)
+                consider(l.triggers->Position(*rec),"trigger/"+rec->name,name.find("hammer")!=std::string::npos?-100.f:name.find("tool")!=std::string::npos?-45.f:-6.f);
         }
         // Explore actual AI graph nodes when authored waypoints run out.
         if(key.empty())for(auto& net:l.aiNets)if(net&&net->nodes.size()<=20000){
             for(size_t i=0;i<net->nodes.size();++i)consider(net->nodes[i].pos,std::string(net->name.data())+"/"+std::to_string(i),0.f);
         }
         if(key.empty())return false;
-        goalName=key;lastPlan=Now();route.clear();cursor=0;
+        goalName=key;lastPlan=goalProgress=Now();closestGoal=Dist(p,goal);interactionSince=0;route.clear();cursor=0;
+        objectiveKind=key.rfind("trigger/",0)==0?"interact":key.find("/pickup/")!=std::string::npos?"collect":"navigate";
         if(!Plan(l,p,goal))route.push_back(goal);
         std::fprintf(stderr,"[lab][goal] level=%s stage=%s goal=%s xyz=%.3f,%.3f,%.3f\n",level.c_str(),stage.c_str(),goalName.c_str(),goal.x,goal.y,goal.z);
         return true;
@@ -165,7 +178,7 @@ public:
         const std::string ctxName=current?current->name:"none";
         if(contextName!=ctxName){contextName=ctxName;contextSince=now;deathScheduled=false;}
         if(l && l->name!=level){
-            level=l->name;visited.insert(level);stage.clear();targets.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
+            level=l->name;visited.insert(level);stage.clear();targets.clear();attempts.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
             std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
         }
         if(l&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
@@ -199,15 +212,36 @@ public:
             if(!havePos||Dist(pos,lastPos)>0.6f){lastPos=pos;lastMove=now;havePos=true;}
             if(player.IsDead()){action="dead_wait";}
             else if(player.hasControl){
-                if(!goalName.empty()&&Dist(pos,goal)<1.8f){
-                    targets.insert(goalName);std::fprintf(stderr,"[lab][goal reached] %s\n",goalName.c_str());goalName.clear();route.clear();retries=0;lastMove=now;
-                }
-                if(!goalName.empty()&&now-lastMove>7000000){
-                    std::fprintf(stderr,"[lab][blocked] goal=%s xyz=%.3f,%.3f,%.3f health=%.1f\n",goalName.c_str(),pos.x,pos.y,pos.z,health);
-                    targets.insert(goalName);goalName.clear();route.clear();lastMove=now;++retries;
+                if(!goalName.empty()){
+                    float distance=Dist(pos,goal);
+                    if(distance+0.75f<closestGoal){closestGoal=distance;goalProgress=now;}
+                    if(distance<2.5f && objectiveKind!="navigate"){
+                        if(!interactionSince)interactionSince=now;
+                        // Y is the original interaction button; X/A attack.
+                        // Do not treat reaching a scripted object as completing its objective.
+                        if(now-interactionSince<4500000){
+                            unsigned phase=unsigned((now-interactionSince)/750000)%3;
+                            press(phase==0?3:phase==1?2:0);
+                            action=phase==0?"interact_Y":"attack_object";
+                        }else{
+                            ++attempts[goalName];
+                            std::fprintf(stderr,"[lab][interaction trial ended] target=%s attempts=%u (not objective completion)\n",goalName.c_str(),attempts[goalName]);
+                            goalName.clear();route.clear();interactionSince=0;
+                        }
+                    }else if(distance<1.8f){
+                        targets.insert(goalName);
+                        std::fprintf(stderr,"[lab][waypoint reached] %s\n",goalName.c_str());
+                        goalName.clear();route.clear();retries=0;
+                    }else if(now-goalProgress>12000000){
+                        ++attempts[goalName];
+                        std::fprintf(stderr,"[lab][goal stalled] target=%s best_distance=%.2f current_distance=%.2f attempts=%u xyz=%.3f,%.3f,%.3f\n",goalName.c_str(),closestGoal,distance,attempts[goalName],pos.x,pos.y,pos.z);
+                        goalName.clear();route.clear();interactionSince=0;++retries;
+                    }
                 }
                 if(route.empty()||goalName.empty())Choose(*l,pos);
-                if(!route.empty()&&l->camera&&l->camera->sceneCamera){
+                if(interactionSince && !goalName.empty()){
+                    // Stay close while sending a real interaction/attack pulse.
+                }else if(!route.empty()&&l->camera&&l->camera->sceneCamera){
                     while(cursor+1<route.size()&&Dist(pos,route[cursor])<1.8f)++cursor;
                     const auto& q=route[cursor];float dx=q.x-pos.x,dz=q.z-pos.z;
                     float length=std::sqrt(dx*dx+dz*dz);
@@ -222,13 +256,13 @@ public:
                     }
                     action="navigate";
                     // Xbox action 0x18 is B in this engine, not A.
-                    if(player.OnGround()&&(q.y-pos.y>0.6f||now-lastMove>1800000)){press(1);action="jump_recovery";}
+                    if(player.OnGround()&&(q.y-pos.y>0.6f||now-goalProgress>1800000)){press(1);action="jump_recovery";}
                     else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
-                    else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<4.f){press(2);action="test_interaction";}
+                    else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<4.f){press(3);action="test_interaction_Y";}
                 }else {action="no_route";}
             }else action="script_control";
             if((!havePos||goalName.empty())&&now-lastMove>45000000 && !app.LevelName()[0])Advance(app,"no_movement");
-            else if(sinceLevel && now-sinceLevel>180000000 && !app.LevelName()[0])Advance(app,"level_time_limit");
+            else if(sinceLevel && now-sinceLevel>600000000 && !app.LevelName()[0])Advance(app,"level_time_limit");
         }else if(current!=app.ingame){
             action="context_wait";press(0);
             // Leave the normal death sequence alone; once in frontend enter the

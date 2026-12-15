@@ -3,6 +3,7 @@
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/Diagnostics.h"
 #include "platform/vita/LabPilot.h"
+#include "platform/vita/KeepAwake.h"
 #include "core/XbeImage.h"
 #include "core/memory/MemoryManager.h"
 #include "core/fs/Vfs.h"
@@ -186,7 +187,8 @@ int main() try {
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
     std::freopen(labMode?"ux0:data/futurama/lab_boot.log":"ux0:data/futurama/boot.log",labMode?"a":"w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.12; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.13; target 30 FPS; newlib heap 224 MiB\n");
+    vita_lab::KeepAwake awake(labMode);
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
     vita_cpu::Detect();
@@ -279,7 +281,7 @@ int main() try {
             !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
         text::SetVitaPromptGameplay(playing);
         pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
-        if(pilot)pad=pilot->Drive(app,playing,pad);
+        if(pilot){awake.Fallback();pad=pilot->Drive(app,playing,pad);}
         const auto* previous = app.Current();
         vita_diag::Begin(unsigned(f));
         { VD_SCOPE(Frame); if(!app.Frame()) break; }

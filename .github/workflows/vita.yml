@@ -63,3 +63,18 @@ jobs:
           name: compile-log
           path: build-vita/compile.log
           if-no-files-found: ignore
+  verify-packages:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Futurama-Vita-experimental
+          path: packages/normal
+      - uses: actions/download-artifact@v4
+        with:
+          name: Futurama-Vita-lab
+          path: packages/lab
+      - name: Verify VPK archive integrity and isolated title IDs
+        run: python3 tools/verify_vita_packages.py packages/normal/Futurama-Vita-experimental.vpk packages/lab/Futurama-Vita-lab.vpk

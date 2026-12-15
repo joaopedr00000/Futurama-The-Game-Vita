@@ -230,27 +230,38 @@ if(FUT_VITA)
              assets/vita/prompts/select.png prompts/select.png
              assets/vita/prompts/select_l.png prompts/select_l.png
              assets/vita/prompts/select_r.png prompts/select_r.png)
-    vita_create_vpk(Futurama-Vita-lab.vpk FUTL00001 eboot.bin
-        VERSION 00.12 NAME "Futurama Vita AI Lab"
-        FILE assets/vita/lab.enable lab.enable
-             assets/vita/prompts/cross.png prompts/cross.png
-             assets/vita/prompts/circle.png prompts/circle.png
-             assets/vita/prompts/square.png prompts/square.png
-             assets/vita/prompts/triangle.png prompts/triangle.png
-             assets/vita/prompts/l1.png prompts/l1.png
-             assets/vita/prompts/r1.png prompts/r1.png
-             assets/vita/prompts/l2.png prompts/l2.png
-             assets/vita/prompts/r2.png prompts/r2.png
-             assets/vita/prompts/dpad_left.png prompts/dpad_left.png
-             assets/vita/prompts/dpad_right.png prompts/dpad_right.png
-             assets/vita/prompts/dpad_up.png prompts/dpad_up.png
-             assets/vita/prompts/dpad_down.png prompts/dpad_down.png
-             assets/vita/prompts/l.png prompts/l.png
-             assets/vita/prompts/r.png prompts/r.png
-             assets/vita/prompts/start.png prompts/start.png
-             assets/vita/prompts/select.png prompts/select.png
-             assets/vita/prompts/select_l.png prompts/select_l.png
-             assets/vita/prompts/select_r.png prompts/select_r.png)
+    # Avoid a second vita_create_vpk invocation: some SDK versions retain
+    # the first macro's -a arguments and then add duplicate ZIP entries.
+    # Build the lab explicitly with an independent SFO and fresh output.
+    set(lab_sfo "${CMAKE_CURRENT_BINARY_DIR}/futurama-lab-param.sfo")
+    set(lab_vpk "${CMAKE_CURRENT_BINARY_DIR}/Futurama-Vita-lab.vpk")
+    set(lab_marker "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/lab.enable")
+    set(lab_args -a "${lab_marker}=lab.enable")
+    set(lab_inputs "${lab_marker}")
+    foreach(icon cross circle square triangle l1 r1 l2 r2 dpad_left dpad_right dpad_up dpad_down l r start select select_l select_r)
+        set(asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/prompts/${icon}.png")
+        list(APPEND lab_args -a "${asset}=prompts/${icon}.png")
+        list(APPEND lab_inputs "${asset}")
+    endforeach()
+    add_custom_command(OUTPUT "${lab_sfo}"
+        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.12 -s TITLE_ID=FUTL00001
+                "Futurama Vita AI Lab" "${lab_sfo}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        VERBATIM)
+    add_custom_command(OUTPUT "${lab_vpk}"
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${lab_vpk}.tmp"
+        COMMAND "${VITA_PACK_VPK}" ${lab_args} -s "${lab_sfo}" -b "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin" "${lab_vpk}.tmp"
+        COMMAND "${CMAKE_COMMAND}" -E rename "${lab_vpk}.tmp" "${lab_vpk}"
+        DEPENDS "${lab_sfo}" "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin" ${lab_inputs}
+                "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        VERBATIM)
+    add_custom_target(futurama_lab_package ALL DEPENDS "${lab_vpk}")
+    # Serialize packaging and ensure the common SELF target has finished.
+    if(TARGET Futurama-Vita-experimental.vpk-vpk)
+        add_dependencies(futurama_lab_package Futurama-Vita-experimental.vpk-vpk)
+    else()
+        add_dependencies(futurama_lab_package Futurama-Vita-experimental.vpk)
+    endif()
     return()
 endif()
 

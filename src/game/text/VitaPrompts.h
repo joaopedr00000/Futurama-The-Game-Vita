@@ -9,20 +9,60 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <cstdint>
 namespace fut::text {
+// Font atlases can also be BC1/2/3. Decode only when exporting/mapping;
+// never change the original compressed texture or the game assets.
+inline bool ExpandPromptBC(render::DecodedTexture& a){
+    using K=render::DecodedTexture::Kind;
+    if(a.kind==K::RGBA8)return true;
+    if(a.levels.empty()||!a.width||!a.height||a.width>4096||a.height>4096)return false;
+    const unsigned bw=(a.width+3)/4,bh=(a.height+3)/4,bs=a.kind==K::BC1?8:16;
+    const auto& in=a.levels.front();
+    if(in.size()!=size_t(bw)*bh*bs)return false;
+    std::vector<u8> out(size_t(a.width)*a.height*4);
+    auto read16=[](const u8* p){return unsigned(p[0])|(unsigned(p[1])<<8);};
+    auto color=[](unsigned n,u8* c){unsigned r=(n>>11)&31,g=(n>>5)&63,b=n&31;c[0]=u8((r<<3)|(r>>2));c[1]=u8((g<<2)|(g>>4));c[2]=u8((b<<3)|(b>>2));c[3]=255;};
+    for(unsigned by=0;by<bh;++by)for(unsigned bx=0;bx<bw;++bx){
+        const u8* b=in.data()+(size_t(by)*bw+bx)*bs;
+        const u8* c=b+(bs==8?0:8);
+        unsigned c0=read16(c),c1=read16(c+2);
+        u8 palette[4][4]{};color(c0,palette[0]);color(c1,palette[1]);
+        if(bs!=8||c0>c1){
+            for(int k=0;k<3;++k){palette[2][k]=u8((2*palette[0][k]+palette[1][k])/3);palette[3][k]=u8((palette[0][k]+2*palette[1][k])/3);}
+            palette[2][3]=palette[3][3]=255;
+        }else {for(int k=0;k<3;++k)palette[2][k]=u8((palette[0][k]+palette[1][k])/2);palette[2][3]=255;}
+        u8 alpha[8]{};uint64_t abits=0;
+        if(a.kind==K::BC3){
+            alpha[0]=b[0];alpha[1]=b[1];
+            if(alpha[0]>alpha[1])for(unsigned i=1;i<=6;++i)alpha[i+1]=u8(((7-i)*alpha[0]+i*alpha[1])/7);
+            else {for(unsigned i=1;i<=4;++i)alpha[i+1]=u8(((5-i)*alpha[0]+i*alpha[1])/5);alpha[6]=0;alpha[7]=255;}
+            for(unsigned i=0;i<6;++i)abits|=uint64_t(b[2+i])<<(8*i);
+        }
+        for(unsigned j=0;j<4;++j)for(unsigned i=0;i<4;++i){
+            unsigned x=bx*4+i,y=by*4+j,k=j*4+i;
+            if(x>=a.width||y>=a.height)continue;
+            u8* dst=out.data()+(size_t(y)*a.width+x)*4;
+            std::memcpy(dst,palette[(c[4+j]>>(2*i))&3],4);
+            if(a.kind==K::BC2)dst[3]=u8(((b[k/2]>>((k&1)*4))&15)*17);
+            if(a.kind==K::BC3)dst[3]=alpha[(abits>>(3*k))&7];
+        }
+    }
+    a.levels.clear();a.levels.push_back(std::move(out));a.kind=K::RGBA8;return true;
+}
 inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vector<u8>& glyphs,bool gameplay){
 #if defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_SIMPLIFIED_WRITE_SUPPORTED)
     SceIoStat st{};
     const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0 ||
         sceIoGetstat("ux0:data/futurama/font_atlas.png",&st)<0;
     const bool mapped=sceIoGetstat("ux0:data/futurama/button_map.txt",&st)>=0;
-    if(!dump && !mapped)return; // zero texture-decode overhead during normal boot
+    if((!dump || gameplay) && !mapped)return; // zero texture-decode overhead during normal boot
     LatinGlyphTable table;
     auto* src=dynamic_cast<ni::NiSourceTexture*>(texture.Get());
-    if(!src || !src->pixelDataObj || !table.Load(glyphs))return;
+    if(!src || !src->pixelDataObj || !table.Load(glyphs)){std::fprintf(stderr,"[prompts] original font or glyph table unavailable\n");return;}
     render::DecodedTexture atlas;
     if(!render::DecodePixelData(*src->pixelDataObj,atlas) ||
-       atlas.kind!=render::DecodedTexture::Kind::RGBA8 || atlas.levels.empty() ||
+       !ExpandPromptBC(atlas) || atlas.levels.empty() ||
        atlas.width!=table.uScale || atlas.height!=table.vScale){
         std::fprintf(stderr,"[prompts] unsupported atlas layout; original retained\n");return;
     }
@@ -31,6 +71,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
     if(dump && !gameplay){
         png_image im{};im.version=PNG_IMAGE_VERSION;im.width=atlas.width;im.height=atlas.height;im.format=PNG_FORMAT_RGBA;
         const int ok=png_image_write_to_file(&im,"ux0:data/futurama/font_atlas.png",0,pixels.data(),0,nullptr);
+        if(!ok)std::fprintf(stderr,"[prompts] PNG write failed: %s\n",im.message);
         png_image_free(&im);
         if(auto* map=std::fopen("ux0:data/futurama/font_glyphs.tsv","w")){
             std::fprintf(map,"code\tx\ty\tw\th\n");

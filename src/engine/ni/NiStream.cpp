@@ -5,7 +5,9 @@
 
 #include <cstring>
 #include <map>
+#ifndef FUT_VITA
 #include <mutex>
+#endif
 
 namespace fut::ni {
 namespace {
@@ -16,8 +18,17 @@ std::map<std::string, NiStream::CreateFn>& Loaders() {   // orig: g_NiStreamLoad
 }
 
 void EnsureLoaders() {
+#ifdef FUT_VITA
+    // Static VitaSDK builds can leave libstdc++'s weak pthread probe unresolved.
+    // Use the C++ local-static guard so registration still happens once on first use.
+    [[maybe_unused]] static const bool registered = [] {
+        RegisterNiLoaders();
+        return true;
+    }();
+#else
     static std::once_flag once;
     std::call_once(once, RegisterNiLoaders);
+#endif
 }
 
 }  // namespace

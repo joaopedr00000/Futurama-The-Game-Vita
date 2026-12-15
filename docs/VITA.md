@@ -4,7 +4,7 @@ The Vita target builds the original reconstructed C++ game and uses the original
 
 ## Build
 
-VitaSDK 2026.08 with sdl3, vitaGL and vitaShaRK packages. Configure:
+For a fresh VitaSDK 2026.08 installation, run `vdpm install sdl3 vitaGL vitaShaRK libjpeg-turbo freetype libpng zlib`. Configure with
 `cmake -S . -B build-vita -DFUT_VITA=ON -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release`
 then `cmake --build build-vita --parallel 2`. Actions only uploads a VPK after compilation succeeds.
 
@@ -14,7 +14,7 @@ Use your own original Xbox NTSC-U or PAL disc, not PS2. Copy the image to `ux0:d
 
 ## Validation status
 
-No Vita3K or physical Vita execution has been performed. A successful CI compile does not establish gameplay compatibility. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
+Retail boot logs are available for 00.02 and 00.03. Gameplay remains unverified. The native build avoids DXVK, uses Cortex-A9 and NEON compiler tuning with the SDK's default ABI, native 64-bit ISO seeks, and 16-bit indexed draws. No mandatory CapUnlocker or fast-math.
 
 ## Memory budget
 
@@ -27,3 +27,9 @@ The render loop is capped at 30 FPS using a monotonic clock and thread sleeps. O
 ## Build 00.03 crash investigation
 
 The 00.02 retail log mounted extracted assets and reached the renderer factory, then threw std::system_error. This build uses SDL native Vita mutexes in the audio backend instead of std::mutex, records initialization stages and exception codes, samples callback wall time, and explicitly disables default 4x MSAA. DMR refusal remains nonfatal; 381 MiB is not verified. CI retains ELF/map/symbols for crash analysis. Original pixel shader and camera fidelity remain incomplete; no full-game validation claimed. No release until tested with legally owned original assets.
+
+## Build 00.04 font initialization and first level test
+
+The [00.03 build](https://github.com/joaopedr00000/Futurama-The-Game-Vita/actions/runs/49482440593) reached `app font` on retail hardware. Its static executable has an unresolved weak `pthread_cancel` symbol. The [GCC thread check](https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libgcc/gthr-posix.h#L743-L749) consequently returns -1 from `__gthread_once`. The first NIF class lookup then throws `std::system_error`. The Vita build now registers the loaders on first use with a C++ local static. Desktop builds keep `std::call_once`.
+
+Start normally, select New Game from the menu and check `ux0:data/futurama/boot.log` before relaunching. The file is overwritten at startup. Look for `context=Frontend`, then `context=Ingame level=Level1-1`. The latter starts the load. Check subsequent samples for `ready=1 player=1` and increasing `play_s`. A path in `missing` identifies a missing session request. Verify the picture, movement, camera, pause and resume on the device as well.

@@ -5,6 +5,7 @@
 #include "core/fs/Vfs.h"
 #include "engine/ni/ScreenCanvas.h"
 #include "game/app/App.h"
+#include "game/app/Contexts.h"
 #include "game/app/SaveStorage.h"
 #include "game/sound/GameSound.h"
 #include "game/text/TextObject.h"
@@ -66,6 +67,25 @@ void LogMemory(const char* phase) {
             phase, unsigned(info.size_cdram/1024), (unsigned long long)(kVmemBudget/1048576));
 }
 
+// Sample the existing session without driving the loader or changing the boot path.
+void LogProgress(const game::app::App& app) {
+    const auto* context = app.Current();
+    if (!context) return;
+    const auto* loaded = context == app.ingame ? app.ingame->Level() : nullptr;
+    if (!loaded || !loaded->session || !loaded->level) {
+        std::fprintf(stderr, "[boot] context=%s frame=%d\n", context->name.c_str(), int(app.frame));
+        return;
+    }
+    const auto& session = *loaded->session;
+    const auto& level = *loaded->level;
+    const auto* request = session.SessionRequest();
+    const bool missing = request && request->state == stream::State::Missing;
+    std::fprintf(stderr, "[boot] context=%s level=%s kind=%d stages=%u ready=%d player=%d play_s=%.2f missing=%s\n",
+        context->name.c_str(), level.name.c_str(), int(session.kind), unsigned(level.stages.size()),
+        int(session.IsReady()), int(level.player != nullptr), double(session.playSeconds2),
+        missing && request->path ? request->path->c_str() : "-");
+}
+
 input::GamepadState ReadPad() {
     SceCtrlData p{};
     input::GamepadState s{};
@@ -96,7 +116,7 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.03; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.04; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
@@ -170,7 +190,9 @@ int main() try {
     for(s32 f=0;;++f) {
         const u64 start = NowUs();
         pad=ReadPad(); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
+        const auto* previous = app.Current();
         if(!app.Frame()) break;
+        if(f==0 || previous!=app.Current()) LogProgress(app);
         if(f==0) std::fprintf(stderr,"First game frame completed\n");
         const u64 audioStart=NowUs();
         if(offline) { dropped.clear(); soundBackend.RenderFrames(25*app.lastSteps,dropped); }
@@ -191,6 +213,7 @@ int main() try {
             std::fprintf(stderr,"[CPU-bound][GPU-bound][unattributed wall time] fps=%.2f app_frame_mean=%.2f ms max=%.2f ms over_budget=%u/%u sim_steps=%u; includes graphics waits, no per-core or GPU attribution\n",
                 fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps);
             if(offline) std::fprintf(stderr,"[CPU-bound][offline audio work; not callback] max=%.3f ms\n",double(audioWorst)/1000.0);
+            if(app.Current()==app.ingame) LogProgress(app);
             LogMemory("runtime");
             report=now; worst=sum=audioWorst=0; frames=misses=steps=0;
         }

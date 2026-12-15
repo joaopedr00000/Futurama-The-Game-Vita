@@ -20,6 +20,9 @@
 #include <vector>
 #include <cstdint>
 #include <malloc.h>
+#include <system_error>
+#include <exception>
+#include <new>
 
 // VitaSDK exports the SceAppMgr stub; the public header omits this function.
 extern "C" int sceAppMgrGrowMemory(SceSize size, int killMiniApps);
@@ -27,6 +30,8 @@ extern "C" int sceAppMgrGrowMemory(SceSize size, int killMiniApps);
 extern "C" { unsigned int _newlib_heap_size_user = 224 * 1024 * 1024; }
 using namespace fut;
 namespace {
+const char* stage = "entry";
+void Stage(const char* s) { stage=s; std::fprintf(stderr,"[boot][bottleneck unknown] %s\n",s); }
 constexpr const char* root = "ux0:data/futurama";
 constexpr u64 kFrameUs = 1000000 / 30;
 constexpr u64 kRamBudget = 381ull * 1024 * 1024;
@@ -86,14 +91,16 @@ input::GamepadState ReadPad() {
 }
 int Fail(const std::string& s) { std::fprintf(stderr,"BOOT ERROR: %s\n",s.c_str()); return 1; }
 }
-int main() {
+int main() try {
     sceIoMkdir(root,0777);
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.02; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.03; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
+    Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
+    if (grow < 0) std::fprintf(stderr,"[RAM-bound][budget request refused; no allocation failure] continuing at SFO budget; check DMR on supported firmware\n");
     std::fprintf(stderr,"[RAM-bound][budget request; pressure not established] DMR +16 MiB result=0x%08X; 381 MiB is a target, not a measured total\n",unsigned(grow));
     mem::SetHeapSize(64u * 1024 * 1024);
     LogMemory("startup");
@@ -119,17 +126,25 @@ int main() {
     device.SetCanvasSize(640,480);
     if(!device.Init(nullptr,960,544,error)) return Fail(error);
     std::fprintf(stderr,"vitaGL initialized\n");
+    Stage("NiXBoxRenderer construction");
     render::nixbox::NiXBoxRenderer renderer(device);
+    Stage("save storage construction");
     game::app::HostSaveStorage saves(std::filesystem::path("ux0:data/futurama/saves"));
     saves.readDisc=[&](const std::string& p,std::vector<u8>& out){return vfs.ReadFile(p,out);};
     platform::SdlSoundBackend::Options audioOptions;
     audioOptions.stepStatus=true;
+    Stage("SDL sound construction");
     platform::SdlSoundBackend soundBackend(audioOptions);
+    Stage("SDL audio init");
     const bool offline=!soundBackend.Init();
     if(offline) soundBackend.InitOffline();
+    Stage("audio effects image");
     { std::vector<u8> data; if(vfs.ReadFile("xbox/dsstdfx.bin",data)) soundBackend.SetEffectsImage(data); }
+    Stage("audio XBE tables");
     soundBackend.LoadXbeTables(xbeFile);
+    Stage("movie construction");
     platform::MovieService movies(vfs,&soundBackend,xbeFile);
+    Stage("XboxSound construction");
     sound::XboxSound sound(&soundBackend,[&](const std::string& p,std::vector<u8>& out){return vfs.ReadFile(p,out);});
     input::GamepadState pad{};
     game::app::AppServices sv;
@@ -138,16 +153,20 @@ int main() {
     sv.readPad=[&](u32 port)->const input::GamepadState*{return port==0?&pad:nullptr;};
     sv.deviceChanges=[](u32& ins,u32& rem){ins=rem=0;return false;};
     sv.renderer=&renderer;sv.saves=&saves;sv.qpf=SDL_GetPerformanceFrequency();sv.pal=vfs.IsPal();
+    Stage("app font");
     text::CreateAppFont(sv.readFile);
+    Stage("App construction");
     game::app::App app(sv);
     const u64 base=SDL_GetPerformanceCounter();
     app.qpc=0;
+    Stage("App::Init");
     if(!app.Init(nullptr)) return Fail("App::Init failed");
     std::fprintf(stderr,"App::Init completed\n");
     std::vector<s32> dropped;
     LogMemory("App::Init");
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, steps = 0, remainder = 0;
+    Stage("game frame loop");
     for(s32 f=0;;++f) {
         const u64 start = NowUs();
         pad=ReadPad(); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
@@ -177,4 +196,14 @@ int main() {
         }
     }
     return 0;
+} catch (const std::system_error& e) {
+    std::fprintf(stderr,"[CPU-bound][exception; bottleneck unknown] stage=%s category=%s code=%d what=%s\n",stage,e.code().category().name(),e.code().value(),e.what());
+    return 2;
+} catch (const std::bad_alloc& e) {
+    std::fprintf(stderr,"[RAM-bound][allocation failed] stage=%s %s\n",stage,e.what());
+    LogMemory(stage);
+    return 3;
+} catch (const std::exception& e) {
+    std::fprintf(stderr,"[boot][exception; bottleneck unknown] stage=%s %s\n",stage,e.what());
+    return 4;
 }

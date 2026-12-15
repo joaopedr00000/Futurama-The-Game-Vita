@@ -18,6 +18,8 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <stdexcept>
+#include <atomic>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +30,24 @@ namespace vp = audio::vp;
 namespace dsp = audio::dsp;
 
 namespace {
+
+#ifdef FUT_VITA
+// SDL's Vita backend uses SceKernel mutexes; no libstdc++ pthread ABI dependency.
+class AudioMutex {
+    SDL_Mutex* handle_ = nullptr;
+public:
+    AudioMutex() : handle_(SDL_CreateMutex()) {
+        if (!handle_) throw std::runtime_error(SDL_GetError());
+    }
+    ~AudioMutex() { SDL_DestroyMutex(handle_); }
+    AudioMutex(const AudioMutex&) = delete;
+    AudioMutex& operator=(const AudioMutex&) = delete;
+    void lock() noexcept { SDL_LockMutex(handle_); }
+    void unlock() noexcept { SDL_UnlockMutex(handle_); }
+};
+#else
+using AudioMutex = std::mutex;
+#endif
 
 constexpr u32 kFrame = 32;                           // samples per VP / GP frame (48 kHz)
 constexpr u32 kFramesPerChunk = 4;                   // rendered under the lock (2.7 ms of audio)
@@ -75,7 +95,7 @@ struct SdlSoundBackend::Impl {
     // The game thread owns ds, the bridge and gameFifo; `lock` guards the rest that both threads touch: the memory
     // map (Map / Unmap at Play / Stop), the published FIFO and reverb words, the front end / VP / DSP (the audio
     // thread's drain + render; GetStatus reads the VP).
-    std::mutex lock;
+    AudioMutex lock;
     vp::VpFrontEnd fe;
     vp::VpFifo gameFifo;                             // the method writes since the last DoWork
     vp::VpFifo published;                            // handed over at DoWork, drained before the next chunk
@@ -92,6 +112,10 @@ struct SdlSoundBackend::Impl {
     SDL_AudioStream* out = nullptr;                  // the output: bound to the default playback device
     std::vector<s32> chunk;
     std::vector<f32> feed;
+#ifdef FUT_VITA
+    u64 audioReport = 0, audioMaxNs = 0, audioSumNs = 0;
+    unsigned audioCalls = 0;
+#endif
 
     // Starts the hardware path: the DSP from the game's files, the library's VP set-up (published at once).
     bool StartVp() {
@@ -150,6 +174,9 @@ struct SdlSoundBackend::Impl {
     static void SDLCALL Feed(void* userdata, SDL_AudioStream* stream, int additional, int) {
         Impl& d = *static_cast<Impl*>(userdata);
         if (additional <= 0) return;
+#ifdef FUT_VITA
+        const u64 begin = SDL_GetTicksNS();
+#endif
         const u32 frameBytes = kFrame * d.outChannels * u32(sizeof(f32));
         const u32 frames = (u32(additional) + frameBytes - 1) / frameBytes;
         d.feed.resize(size_t(frames) * kFrame * d.outChannels);
@@ -167,6 +194,18 @@ struct SdlSoundBackend::Impl {
             done += n;
         }
         SDL_PutAudioStreamData(stream, d.feed.data(), int(d.feed.size() * sizeof(f32)));
+#ifdef FUT_VITA
+        const u64 now = SDL_GetTicksNS(), elapsed = now - begin;
+        d.audioMaxNs = std::max(d.audioMaxNs, elapsed);
+        d.audioSumNs += elapsed;
+        ++d.audioCalls;
+        if (!d.audioReport) d.audioReport = now;
+        if (now - d.audioReport >= 2000000000ull) {
+            std::fprintf(stderr, "[CPU-bound][audio callback wall time incl mutex waits; attribution unknown] mean=%.3f ms max=%.3f ms callbacks=%u\n",
+                double(d.audioSumNs)/d.audioCalls/1e6, double(d.audioMaxNs)/1e6, d.audioCalls);
+            d.audioReport = now; d.audioMaxNs = d.audioSumNs = 0; d.audioCalls = 0;
+        }
+#endif
     }
 
     bool StartOutput() {
@@ -180,7 +219,12 @@ struct SdlSoundBackend::Impl {
             std::fprintf(stderr, "audio: no output stream (%s): the game runs silent\n", SDL_GetError());
             return false;
         }
-        SDL_ResumeAudioStreamDevice(out);
+        if (!SDL_ResumeAudioStreamDevice(out)) {
+            std::fprintf(stderr, "[CPU-bound][audio setup error; bottleneck unknown] SDL resume failed: %s\n", SDL_GetError());
+            SDL_DestroyAudioStream(out);
+            out = nullptr;
+            return false;
+        }
         return true;
     }
 
@@ -455,7 +499,11 @@ SdlSoundBackend::Buffer SdlSoundBackend::CreateStreamVoice(u32 flags, u32 maxPac
     v.mcpx->SetSystemTime([] { return SystemTimeNow(); });
     v.mcpx->SetWaitYield([&d] {
         d.lock.unlock();
+#ifdef FUT_VITA
+        SDL_Delay(1);
+#else
         std::this_thread::yield();
+#endif
         d.lock.lock();
     });
     return b;

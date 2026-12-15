@@ -24,6 +24,17 @@ jobs:
           set -o pipefail
           cmake --build build-vita --parallel 4 -- -k 2>&1 | tee build-vita/compile.log
           test -s build-vita/Futurama-Vita-experimental.vpk
+      - name: Generate symbol table
+        run: arm-vita-eabi-nm -n -C build-vita/fut_vita > build-vita/fut_vita.symbols.txt
+      - name: Upload debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-symbols
+          path: |
+            build-vita/fut_vita
+            build-vita/fut_vita.map
+            build-vita/fut_vita.symbols.txt
+          if-no-files-found: error
       - name: Upload experimental game package
         uses: actions/upload-artifact@v4
         with:

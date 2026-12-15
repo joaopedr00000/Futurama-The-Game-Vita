@@ -198,7 +198,9 @@ if(FUT_VITA)
         src/render/TextureDecode.cpp
         src/render/xd3d/VitaDevice.cpp)
     target_include_directories(fut_vita PRIVATE src)
-    target_link_options(fut_vita PRIVATE -Wl,--gc-sections)
+    target_link_options(fut_vita PRIVATE -Wl,--gc-sections -Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/fut_vita.map)
+    target_compile_options(fut_vita PRIVATE -g)
+    target_compile_options(fut_core PRIVATE -g)
     target_link_libraries(fut_vita PRIVATE fut_core SDL3::SDL3-static
         vitaGL vitashark SceShaccCgExt mathneon taihen_stub
         SceGxm_stub SceDisplay_stub SceCtrl_stub ScePower_stub SceAppMgr_stub
@@ -209,7 +211,7 @@ if(FUT_VITA)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.02 NAME "Futurama Vita (30 FPS test)")
+        VERSION 00.03 NAME "Futurama Vita (30 FPS test)")
     return()
 endif()
 

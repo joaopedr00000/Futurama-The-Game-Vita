@@ -1,5 +1,6 @@
 // The App and its context machine; see App.h.
 #include "game/app/App.h"
+#include "platform/vita/Diagnostics.h"
 
 #include "core/CrtRand.h"
 #include "core/CrtString.h"
@@ -319,8 +320,8 @@ void App::StepServices() {                            // orig: vf28 0x000D2660
 
 bool App::OnIdle() {                                  // orig: 0x000A2CB0
     if (!current_) return false;
-    streams.Step();                                   // 0x000D2400
-    {                                                 // SoundRequestLoader::Get() 0x000F20E0 -> 0x000F2710
+    { VD_SCOPE(Stream); streams.Step(); }                                   // 0x000D2400
+    { VD_SCOPE(SoundRequests);                        // SoundRequestLoader::Get() 0x000F20E0 -> 0x000F2710
         const LoadedLevel* l = ingame ? ingame->Level() : nullptr;   // (DAT_002DAC64: the Session)
         StepSoundRequests(l && l->session ? l->level.get() : nullptr, l && l->session ? s32(l->session->state) : 0,
                           services.streamFile);
@@ -341,10 +342,11 @@ bool App::OnIdle() {                                  // orig: 0x000A2CB0
     // (g_fixedFrameStep DAT_002D67EC = 1: the variable-step branch is not taken)
     lastSteps = 0;
     for (int n = 100; !(Seconds(acc) < double(g_frameStep)) && n >= 1; --n) {   // FCOMP dt; TEST AH,1; JNE out
-        StepServices();                               // vf28
+        { VD_SCOPE(Services); StepServices(); }                               // vf28
         (void)cheats.Update(*this);                   // 0x0002C890(DAT_002E7C1C): the pad-combo recorder
         ++lastSteps;
-        if (!current_->Update()) {                    // vf08
+        bool updated; { VD_SCOPE(Update); updated=current_->Update(); }
+        if (!updated) {                    // vf08
             current_->Exit();                         // vf10
             FlushRenderer();                          // 0x0002A660
             // 0x001084A0(App) (the stream's objects), the sorter released (render)
@@ -366,23 +368,23 @@ bool App::OnIdle() {                                  // orig: 0x000A2CB0
     }
     lastRenderDt = F(Seconds(static_cast<s64>(qpc - lastRender_)));   // DAT_002E7C28
     lastRender_ = qpc;
-    current_->Render();                               // vf0C
+    { VD_SCOPE(Render); current_->Render(); }                               // vf0C
     // the memory-card manager's draw hook (Mem_ReturnTrue), the profiler 0x0002C9C0 (the profiler's: U)
     if (dialogue) dialogue->Render();                 // 0x000A30F7: DAT_002EBDAC->0x000D76C0
     return true;
 }
 
 bool App::Frame() {                                   // orig: vf0C 0x000D26C0
-    if (services.renderer) services.renderer->ClearBuffer(nullptr, g_clearFlags);   // vf44(0, DAT_002D67E0)
-    MoviePump();                                      // vf20 0x000A2530
+    { VD_SCOPE(Clear); if (services.renderer) services.renderer->ClearBuffer(nullptr, g_clearFlags); }   // vf44(0, DAT_002D67E0)
+    { VD_SCOPE(Movie); MoviePump(); }                                      // vf20 0x000A2530
     stream::Manager* previous = stream::Manager::Current();
     stream::Manager::Current() = &streams;
     const bool ok = OnIdle();
     stream::Manager::Current() = previous;
     if (!ok) return false;
-    if (memoryCards && memoryCards->running) memoryCards->Draw();   // (App+0xF4)+0xA: 0x000E5360
-    if (errorOverlay) errorOverlay->Draw();           // 0x000F2D80
-    if (services.renderer) services.renderer->DisplayFrame();   // vf40
+    { VD_SCOPE(Overlay); if (memoryCards && memoryCards->running) memoryCards->Draw();   // (App+0xF4)+0xA: 0x000E5360
+    if (errorOverlay) errorOverlay->Draw(); }           // 0x000F2D80
+    { VD_SCOPE(Present); if (services.renderer) services.renderer->DisplayFrame(); }   // vf40
     return true;
 }
 

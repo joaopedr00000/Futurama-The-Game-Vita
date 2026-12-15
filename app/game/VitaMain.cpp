@@ -1,5 +1,7 @@
 // Native Vita entry point: the original game App, not a separate launcher.
 #include "core/Types.h"
+#include "platform/vita/CpuProfile.h"
+#include "platform/vita/Diagnostics.h"
 #include "core/XbeImage.h"
 #include "core/memory/MemoryManager.h"
 #include "core/fs/Vfs.h"
@@ -166,8 +168,10 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     std::freopen("ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.08; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.09; target 30 FPS; newlib heap 224 MiB\n");
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
+    { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
+    vita_cpu::Detect();
     Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
     if (grow < 0) std::fprintf(stderr,"[RAM-bound][budget request refused; no allocation failure] continuing at SFO budget; check DMR on supported firmware\n");
@@ -242,6 +246,7 @@ int main() try {
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, steps = 0, remainder = 0;
     u32 lastDraws = device.draws();
+    vita_cpu::Main();
     Stage("game frame loop");
     LogCores();
     for(s32 f=0;;++f) {
@@ -251,7 +256,8 @@ int main() try {
             !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
         pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
         const auto* previous = app.Current();
-        if(!app.Frame()) break;
+        vita_diag::Begin(unsigned(f));
+        { VD_SCOPE(Frame); if(!app.Frame()) break; }
         if(f==0 || previous!=app.Current()) LogProgress(app);
         if(f==0) std::fprintf(stderr,"First game frame completed\n");
         const u64 audioStart=NowUs();
@@ -259,6 +265,7 @@ int main() try {
         const u64 end=NowUs();
         if(offline) audioWorst=std::max(audioWorst,end-audioStart);
         const u64 work=end-start;
+        vita_diag::Slow(work);
         worst=std::max(worst,work); sum+=work; ++frames; steps+=app.lastSteps;
         if(work>kFrameUs) ++misses;
         // Fractional carry avoids 1/3 us drift. Never render catch-up bursts after slow frames.
@@ -281,6 +288,7 @@ int main() try {
             LogCores();
             LogGraphicsMemory();
             LogMemory("runtime");
+            vita_diag::Report(frames);
             report=now; worst=sum=audioWorst=0; frames=misses=steps=0;
         }
     }

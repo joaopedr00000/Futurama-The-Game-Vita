@@ -1,5 +1,6 @@
 // The D3D8 library state; see XD3DDevice.h.
 #include "render/xd3d/XD3DDevice.h"
+#include "platform/vita/Diagnostics.h"
 
 #include "core/XbeImage.h"
 

@@ -1,0 +1,48 @@
+#pragma once
+// Vita-only, single game-thread profiling. Audio keeps independent atomic counters.
+// Inclusive scopes overlap: never sum a parent with its children.
+#ifdef FUT_VITA
+#include <psp2/kernel/threadmgr.h>
+#include <cstdio>
+#include <cstdint>
+#include <algorithm>
+namespace fut::vita_diag {
+enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Count };
+inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc"};
+struct Stat { uint64_t total=0,max=0; unsigned count=0; };
+inline Stat stats[Count]{}, frameStats[Count]{};
+inline unsigned frame=0, errors=0, skipped=0, uploads=0, hits=0, files=0, misses=0;
+inline uint64_t ioBytes=0, uploadBytes=0;
+inline bool verbose=false;
+inline uint64_t Now(){return sceKernelGetProcessTimeWide();}
+struct Scope {
+    Phase p; uint64_t start;
+    explicit Scope(Phase phase):p(phase),start(Now()){}
+    ~Scope(){ const auto us=Now()-start; for(auto* s:{&stats[p],&frameStats[p]}) {s->total+=us;s->max=std::max(s->max,us);++s->count;} }
+};
+inline void Begin(unsigned n){frame=n;for(auto& s:frameStats)s={};}
+inline void Error(const char* kind,const char* name,const char* reason,int code=0){
+    ++errors;
+    // Avoid a failing draw flooding synchronous storage writes. Full detail opt-in.
+    if(errors<=24 || verbose) std::fprintf(stderr,"[diag][error] frame=%u kind=%s resource=%s reason=%s code=0x%08X\n",frame,kind,name,reason,unsigned(code));
+}
+inline void Slow(uint64_t us){
+    if(us<50000)return;
+    // One detailed line every 15 frames; report all spikes in aggregate.
+    if(frame%15!=0 && !verbose)return;
+    std::fprintf(stderr,"[diag][slow] frame=%u wall_us=%llu",frame,(unsigned long long)us);
+    for(unsigned i=0;i<Count;++i)if(frameStats[i].count)std::fprintf(stderr," %s_us=%llu",names[i],(unsigned long long)frameStats[i].total);
+    std::fputc('\n',stderr);
+}
+inline void Report(unsigned frames){
+    if(!frames)return;
+    for(unsigned i=0;i<Count;++i){const auto& s=stats[i];if(s.count)std::fprintf(stderr,"[diag][phase] %s calls=%u total_us=%llu max_us=%llu per_frame_ms=%.3f inclusive=1\n",names[i],s.count,(unsigned long long)s.total,(unsigned long long)s.max,double(s.total)/frames/1000);}
+    std::fprintf(stderr,"[diag][resources] files=%u failures=%u read_bytes=%llu uploads=%u upload_bytes=%llu texture_cache_hits=%u skipped_draws=%u errors=%u suppressed_errors=%u\n",files,misses,(unsigned long long)ioBytes,uploads,(unsigned long long)uploadBytes,hits,skipped,errors,!verbose&&errors>24?errors-24:0);
+    for(auto& s:stats)s={};
+    errors=skipped=uploads=hits=files=misses=0;ioBytes=uploadBytes=0;
+}
+}
+#define VD_SCOPE(name) ::fut::vita_diag::Scope vd_scope_##__LINE__(::fut::vita_diag::name)
+#else
+#define VD_SCOPE(name) ((void)0)
+#endif

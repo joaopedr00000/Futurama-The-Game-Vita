@@ -13,6 +13,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#ifdef FUT_VITA
+#include <unordered_map>
+#endif
 
 namespace fut::fs {
 
@@ -36,6 +39,9 @@ private:
     std::string directory_;                            // a folder with the disc's files
     ArchiveSet archives_;
     bool pal_ = false;
+#ifdef FUT_VITA
+    mutable std::unordered_map<std::string,std::string> resolved_;
+#endif
 };
 
 }  // namespace fut::fs

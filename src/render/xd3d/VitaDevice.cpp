@@ -1,6 +1,7 @@
 // Experimental hardware backend for the original XD3DDevice stream.
 // The public class name is retained for the PC ABI; this file contains no D3D11 code.
 #include "render/xd3d/D3D11Device.h"
+#include "platform/vita/Diagnostics.h"
 #include "engine/ni/NiObjects.h"
 #include "render/TextureDecode.h"
 #include "render/xd3d/VitaSwizzleBC.h"
@@ -178,11 +179,15 @@ struct D3D11Device::Impl {
         if(!r || !r->refs) return 0;
         if(r->rendered) return Target(r).id;
         auto& t=tex[r];
-        if(t.id&&t.rev==r->revision) return t.id;
+        if(t.id&&t.rev==r->revision) {++vita_diag::hits;return t.id;}
+        VD_SCOPE(Texture);
+        auto fail=[&](const char* why){vita_diag::Error("texture",r->id.c_str(),why);return GLuint(0);};
+        size_t uploaded=0;
         DecodedTexture dt;
         if(r->format==0x24) {
             const u32 w=r->width&~1u,h=r->height;
-            if(!w||!h||r->data.size()<size_t(w)*h*2) return 0;
+            if(!w||!h||r->data.size()<size_t(w)*h*2) return fail("invalid_YUY2");
+            uploaded=size_t(w)*h*4;
             rgba.resize(size_t(w)*h*4);
             auto cl=[](int x){return u8(std::clamp(x,0,255));};
             for(size_t i=0,j=0;i<size_t(w)*h*2;i+=4,j+=8) {
@@ -203,18 +208,19 @@ struct D3D11Device::Impl {
         } else {
             const auto* st=dynamic_cast<const ni::NiSourceTexture*>(static_cast<const ni::NiObject*>(r->source));
             const bool xbox=r->revision && !r->data.empty() && DecodeXboxTexels(*r,dt);
-            if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return 0;
+            if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return fail("decode_failed");
             // Only level zero is sampled. Growing a compressed mip chain in
             // vitaGL reallocates the destination of earlier GXM transfers.
             const u32 w=dt.width, h=dt.height;
-            if (dt.levels.empty() || !w || !h || w>4096 || h>4096) return 0;
+            if (dt.levels.empty() || !w || !h || w>4096 || h>4096) return fail("invalid_dimensions");
             const auto& data=dt.levels.front();
             const bool bc=dt.kind!=DecodedTexture::Kind::RGBA8;
             const size_t bytes=bc ? ((w+3)/4)*((h+3)/4)*(dt.kind==DecodedTexture::Kind::BC1 ? 8u : 16u)
                                   : w*h*4u;
-            if (data.size()!=bytes) return 0;
+            if (data.size()!=bytes) return fail("size_mismatch");
+            uploaded=bytes;
             if(!t.id) glGenTextures(1,&t.id);
-            if(!t.id) return 0;
+            if(!t.id) return fail("glGenTextures_failed");
             glBindTexture(GL_TEXTURE_2D,t.id);
             if (!bc) {
                 glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data.data());
@@ -229,13 +235,17 @@ struct D3D11Device::Impl {
                 void* dst=vglGetTexDataPointer(GL_TEXTURE_2D);
                 if(!VitaSwizzleBC(dst,padded,data.data(),data.size(),w,h,blockBytes)) {
                     std::fprintf(stderr,"[VMEM-bound][compressed upload rejected] %ux%u bytes=%u\n",unsigned(w),unsigned(h),unsigned(bytes));
-                    glDeleteTextures(1,&t.id); t.id=0; return 0;
+                    glDeleteTextures(1,&t.id); t.id=0; return fail("BC_upload_failed");
                 }
 
             }
         }
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        if(!t.id || !vglGetTexDataPointer(GL_TEXTURE_2D))return fail("GPU_storage_missing");
+        const auto err=glGetError();if(err!=GL_NO_ERROR){vita_diag::Error("texture",r->id.c_str(),"GL_error_after_upload_or_prior_state",err);}
+        ++vita_diag::uploads;vita_diag::uploadBytes+=uploaded;
+        if(vita_diag::verbose)std::fprintf(stderr,"[diag][texture] id=%s format=0x%X %ux%u bytes=%u success=1\n",r->id.c_str(),r->format,r->width,r->height,unsigned(uploaded));
         t.rev=r->revision; return t.id;
     }
     Tex& Target(Resource* r) {
@@ -335,15 +345,17 @@ void D3D11Device::Swap(u32){
 void D3D11Device::DrawVertices(u32 p,u32 start,u32 n){Draw(p,nullptr,n,start);}
 void D3D11Device::DrawIndexedVertices(u32 p,u32 n,const u16* data){if(data)Draw(p,data,n,0);}
 void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
-    if(!impl_->ready||!streamSource||!streamStride||!count||count>1000000)return;
+    VD_SCOPE(Draw);
+    auto reject=[&](const char* reason){++vita_diag::skipped;vita_diag::Error("draw",streamSource?streamSource->id.c_str():"-",reason);};
+    if(!impl_->ready||!streamSource||!streamStride||!count||count>1000000){reject("invalid_stream_or_count");return;}
     auto& d=*impl_;const u32 fvf=vertexShader;const bool rhw=(fvf&14)==4,hasN=fvf&16,hasD=fvf&64,hasS=fvf&128;
     const u32 tc=std::min((fvf>>8)&15,4u);
     u32 dims[4]={};u32 bytes=(rhw?16:12)+(fvf&32?4:0)+(hasN?12:0)+(hasD?4:0)+(hasS?4:0);
     for(u32 t=0;t<tc;++t){const u32 a=(fvf>>(16+2*t))&3;dims[t]=a==0?2:a==1?3:a==2?4:1;bytes+=4*dims[t];}
-    if(bytes>streamStride)return;
+    if(bytes>streamStride){reject("FVF_stride_mismatch");return;}
     u64 lo=start,hi=u64(start)+count-1;
     if(list){lo=~u64(0);hi=0;for(u32 i=0;i<count;i++){lo=std::min(lo,u64(list[i])+baseVertex);hi=std::max(hi,u64(list[i])+baseVertex);}}
-    if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536)return;
+    if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536){reject("vertex_index_out_of_range");return;}
     const u32 n=u32(hi-lo+1);
     if (!viewport.Width || !viewport.Height) return;
     const bool lighting=!rhw && renderState[RS_LIGHTING] && materialSet;
@@ -380,6 +392,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                             && textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
+    { VD_SCOPE(Pack);
     for(u32 i=0;i<n;++i){
         auto* pos=d.positions[i].data();
         auto* color=d.colors[i].data();
@@ -434,6 +447,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
             pos[1]=(1-2*(pos[1]+dy-viewport.Y)/std::max(1u,viewport.Height))*w;
             pos[2]=(2*pos[2]-1)*w;pos[3]=w;
         }
+    }
     }
     GLenum mode=GL_TRIANGLES;
     switch(primitive){case PT_POINTLIST:mode=GL_POINTS;break;case PT_LINELIST:mode=GL_LINES;break;
@@ -556,9 +570,11 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glActiveTexture(GL_TEXTURE0);
         glClientActiveTexture(GL_TEXTURE0);
     }
+    { VD_SCOPE(Submit);
     if(!d.indices.empty()) glDrawRangeElements(mode,0,n-1,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
     else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,list);
     else glDrawArrays(mode,0,count);
+    }
     if(tex1) {
         glActiveTexture(GL_TEXTURE1);
         glClientActiveTexture(GL_TEXTURE1);

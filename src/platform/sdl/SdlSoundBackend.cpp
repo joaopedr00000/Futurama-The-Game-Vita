@@ -1,5 +1,6 @@
 // The SDL sound backend; see SdlSoundBackend.h.
 #include "platform/sdl/SdlSoundBackend.h"
+#include "platform/vita/CpuProfile.h"
 
 #include "audio/Wav.h"
 #ifdef FUT_VITA
@@ -198,6 +199,7 @@ struct SdlSoundBackend::Impl {
         Impl& d = *static_cast<Impl*>(userdata);
         if (additional <= 0) return;
 #ifdef FUT_VITA
+        static bool affinitySet=false; if(!affinitySet){vita_cpu::Audio();affinitySet=true;}
         const u64 begin = SDL_GetTicksNS();
         u64 waiting = 0;
 #endif

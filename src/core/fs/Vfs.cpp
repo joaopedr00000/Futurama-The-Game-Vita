@@ -1,5 +1,6 @@
 // VFS over the user's disc; see Vfs.h.
 #include "core/fs/Vfs.h"
+#include "platform/vita/Diagnostics.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -61,6 +62,9 @@ bool Vfs::Open(const std::string& source, std::string& error) {
     namespace sfs = std::filesystem;
     image_.reset();
     directory_.clear();
+#ifdef FUT_VITA
+    resolved_.clear();
+#endif
     archives_ = ArchiveSet();
     std::error_code ec;
 #ifdef FUT_VITA
@@ -147,25 +151,39 @@ bool Vfs::DiscFileSize(const std::string& path, u64& size) const {
 }
 
 bool Vfs::ReadDisc(const std::string& path, u64 offset, void* out, size_t size) const {
+    VD_SCOPE(Disc);
+#ifdef FUT_VITA
+    const size_t requested=size;
+#endif
     if (image_) {
         const Xdvdfs::Entry* e = image_->Find(path);
         if (!e || e->directory || offset > e->size || size > e->size - offset) return false;
         return size == 0 || image_->Read(e->offset + offset, out, size);
     }
     std::filesystem::path p;
-    if (!ResolveInFolder(directory_, path, p)) return false;
 #ifdef FUT_VITA
+    const auto cached=resolved_.find(path);
+    if(cached!=resolved_.end()) p=cached->second;
+    else {
+        if(!ResolveInFolder(directory_,path,p)){vita_diag::Error("disc",path.c_str(),"path_not_found");return false;}
+        if(resolved_.size()<1024)resolved_.emplace(path,p.string());
+    }
     const int fd=sceIoOpen(p.string().c_str(),SCE_O_RDONLY,0);
-    if(fd<0)return false;
+    if(fd<0){resolved_.erase(path);vita_diag::Error("disc",path.c_str(),"open",fd);return false;}
     bool ok=sceIoLseek(fd,static_cast<SceOff>(offset),SCE_SEEK_SET)>=0;
     auto* dst=static_cast<u8*>(out);
     while(ok&&size){
         const int n=sceIoRead(fd,dst,std::min<size_t>(size,1u<<20));
-        if(n<=0){ok=false;break;}
+        if(n<=0){vita_diag::Error("disc",path.c_str(),"read_or_short_read",n);ok=false;break;}
         dst+=n;size-=size_t(n);
     }
-    sceIoClose(fd);return ok;
+    sceIoClose(fd);
+    vita_diag::ioBytes+=requested-size;
+    if(!ok)vita_diag::Error("disc",path.c_str(),"seek_or_incomplete_read");
+    if(vita_diag::verbose)std::fprintf(stderr,"[diag][disc] %s offset=%llu bytes=%u done=%u ok=%d\n",path.c_str(),(unsigned long long)offset,unsigned(requested),unsigned(requested-size),int(ok));
+    return ok;
 #else
+    if (!ResolveInFolder(directory_, path, p)) return false;
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
     in.seekg(static_cast<std::streamoff>(offset));
@@ -186,15 +204,23 @@ bool Vfs::Mount(const std::string& imgName) {          // orig: MountArchive 0x0
 }
 
 bool Vfs::ReadFile(const std::string& name, std::vector<u8>& out) const {
+    VD_SCOPE(File);
+#ifdef FUT_VITA
+    ++vita_diag::files;
+    const auto started=vita_diag::Now();
+    auto done=[&](bool ok){if(!ok){++vita_diag::misses;vita_diag::Error("file",name.c_str(),"lookup_or_read_failed");} if(vita_diag::verbose || vita_diag::Now()-started>10000)std::fprintf(stderr,"[diag][file] name=%s ok=%d bytes=%u us=%llu\n",name.c_str(),int(ok),unsigned(out.size()),(unsigned long long)(vita_diag::Now()-started));return ok;};
+#else
+    auto done=[](bool ok){return ok;};
+#endif
     ArchiveSet::Hit hit;
     if (archives_.Find(name.c_str(), hit)) {
         out.resize(hit.size);
-        return hit.size == 0 || ReadDisc(archives_.PathOf(hit.archive), hit.offset, out.data(), hit.size);
+        return done(hit.size == 0 || ReadDisc(archives_.PathOf(hit.archive), hit.offset, out.data(), hit.size));
     }
     u64 size;
-    if (!DiscFileSize(name, size)) return false;
+    if (!DiscFileSize(name, size)) return done(false);
     out.resize(static_cast<size_t>(size));
-    return size == 0 || ReadDisc(name, 0, out.data(), static_cast<size_t>(size));
+    return done(size == 0 || ReadDisc(name, 0, out.data(), static_cast<size_t>(size)));
 }
 
 bool Vfs::Exists(const std::string& name) const {

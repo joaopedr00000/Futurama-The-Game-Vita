@@ -4,12 +4,17 @@
 #include "engine/ni/NiObjects.h"
 #include "render/TextureDecode.h"
 #include <png.h>
+#include <psp2/io/stat.h>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
 namespace fut::text {
 inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vector<u8>& glyphs){
 #if defined(PNG_SIMPLIFIED_READ_SUPPORTED) && defined(PNG_SIMPLIFIED_WRITE_SUPPORTED)
+    SceIoStat st{};
+    const bool dump=sceIoGetstat("ux0:data/futurama/dump_buttons",&st)>=0;
+    const bool mapped=sceIoGetstat("ux0:data/futurama/button_map.txt",&st)>=0;
+    if(!dump && !mapped)return; // zero texture-decode overhead during normal boot
     LatinGlyphTable table;
     auto* src=dynamic_cast<ni::NiSourceTexture*>(texture.Get());
     if(!src || !src->pixelDataObj || !table.Load(glyphs))return;
@@ -21,8 +26,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
     }
     auto& pixels=atlas.levels[0];
     // Export only on request. Original game art remains local on the user's console.
-    if(auto* flag=std::fopen("ux0:data/futurama/dump_buttons","rb")){
-        std::fclose(flag);
+    if(dump){
         png_image im{};im.version=PNG_IMAGE_VERSION;im.width=atlas.width;im.height=atlas.height;im.format=PNG_FORMAT_RGBA;
         const int ok=png_image_write_to_file(&im,"ux0:data/futurama/font_atlas.png",0,pixels.data(),0,nullptr);
         png_image_free(&im);
@@ -33,6 +37,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
         }
         std::fprintf(stderr,"[prompts] atlas export result=%d\n",ok);
     }
+    if(!mapped)return;
     auto* map=std::fopen("ux0:data/futurama/button_map.txt","r");
     if(!map)return;
     unsigned code=0,changed=0;

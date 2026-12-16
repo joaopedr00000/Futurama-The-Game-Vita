@@ -1,6 +1,7 @@
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"
 #include "platform/vita/LabControls.h"
+#include "platform/vita/LabPickup.h"
 #include "render/xd3d/VitaSwizzleBC.h"
 #include "game/input/VitaExtraButtons.h"
 #include "render/nixbox/VitaTriangles.h"
@@ -138,6 +139,11 @@ static void LabControls(){
 }
 int main() {
     LabControls();
+    assert(vita_lab::PickupInRange(3,0,3));
+    assert(!vita_lab::PickupInRange(5,0,0));
+    assert(!vita_lab::PickupInRange(0,-1,0));
+    assert(!vita_lab::PickupInRange(0,10,0));
+    assert(vita_lab::PickupInRange(0,9.99f,0));
     TextureBlocks();
     PhysicalControls();
     Audio();

@@ -1,5 +1,8 @@
 // Stages; see Stage.h.
 #include "game/level/Stage.h"
+#ifdef FUT_VITA
+#include "platform/vita/LabPickup.h"
+#endif
 
 #include "core/CrtQsort.h"
 #include "engine/ni/NiCollision.h"
@@ -173,20 +176,38 @@ bool Stage::Update() {                                // orig: 0x000CDBE0 (picku
             continue;
         }
         auto* pk = static_cast<Pickup*>(o);
+#ifdef FUT_VITA
+        auto observe=[&](vita_lab::PickupResult result,const NiPoint3& delta,float ray=0.f){
+            vita_lab::ObservePickup(pk,result,delta.x,delta.y,delta.z,ray,name.c_str(),
+                o->def->name.c_str(),o->label?o->label->c_str():"-",o->id);
+        };
+#endif
         if (!pk->CanCollect()) {
+#ifdef FUT_VITA
+            observe(vita_lab::PickupResult::NotCollectable,{});
+#endif
             o = next;
             continue;
         }
         NiPoint3 d = o->GetWorldPosition();
         const NiPoint3 pw = p->GetWorldPosition();
         d = {F(double(d.x) - pw.x), F(double(d.y) - pw.y), F(double(d.z) - pw.z)};
-        if (!(-1.0f < d.y && d.y < 10.0f) && !pk->IgnoresRange()) {   // TEST AH,5; JP / JNP
+        if (!(-1.0f < d.y && d.y < 10.0f) && !pk->IgnoresRange()) {
+#ifdef FUT_VITA
+            observe(vita_lab::PickupResult::Height,d);
+#endif   // TEST AH,5; JP / JNP
             o = next;
             continue;
         }
+#ifdef FUT_VITA
+        const NiPoint3 pickupDelta=d;
+#endif
         d.y = 0.0f;
         pk->playerDist2 = F(double(d.x) * d.x + double(d.z) * d.z);
-        if (!pk->IgnoresRange() && !(pk->playerDist2 < 25.0f)) {   // [0x00297240]; TEST AH,5; JP
+        if (!pk->IgnoresRange() && !(pk->playerDist2 < 25.0f)) {
+#ifdef FUT_VITA
+            observe(vita_lab::PickupResult::Distance,pickupDelta);
+#endif   // [0x00297240]; TEST AH,5; JP
             o = next;
             continue;
         }
@@ -195,6 +216,9 @@ bool Stage::Update() {                                // orig: 0x000CDBE0 (picku
         const NiPoint3 nd{F(-double(d.x)), F(-double(d.y)), F(-double(d.z))};   // FCHS: nd.y = -0.0
         // (sic) the ray starts at the player and points away from the pickup
         if (!pk->IgnoresRange() && ni::RayCast(pp, nd, t, true, 3)) {
+#ifdef FUT_VITA
+            observe(vita_lab::PickupResult::Collision,pickupDelta,t);
+#endif
             o = next;
             continue;
         }
@@ -248,6 +272,9 @@ bool Stage::Update() {                                // orig: 0x000CDBE0 (picku
                      std::strstr(n, "KeyCard"))
                 snd(0x75);
         }
+        #ifdef FUT_VITA
+        observe(allowed?vita_lab::PickupResult::Collected:vita_lab::PickupResult::Rejected,pickupDelta,t);
+        #endif
         if (allowed) {
             o->SetOwner(&p->inventory);               // vf10(P+0x38)
             if (o->def->IsType(8)) static_cast<Weapon*>(o)->TakeOut();   // vf64 0x0007DD00

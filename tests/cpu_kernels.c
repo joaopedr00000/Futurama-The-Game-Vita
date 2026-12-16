@@ -3,7 +3,16 @@
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
+static void skin_range_test(void){
+    struct W {uint16_t index;uint16_t pad;float weight;} w[]={{0,0,.5f},{1,0,.5f},{0,0,.25f},{2,0,1.f}};
+    float v[9]={1,2,3,4,5,6,7,8,9},m[9]={1,0,0,0,1,0,0,0,1},t[3]={1,2,3},a[9]={0},b[9]={0};
+    fut_skin_bone(v,0,3,w,4,sizeof(w[0]),4,m,m,t,(uint8_t*)a,0,12);
+    fut_skin_bone_range(v,0,3,w,4,sizeof(w[0]),4,m,m,t,(uint8_t*)b,0,12,0,1);
+    fut_skin_bone_range(v,0,3,w,4,sizeof(w[0]),4,m,m,t,(uint8_t*)b,0,12,1,3);
+    for(unsigned i=0;i<9;++i)assert(a[i]==b[i]);
+}
 int main(void){
+    skin_range_test();
     uint8_t src[64]={0};float p[3]={1,2,3},n[3]={0,1,0},u[2]={.5f,.75f},lut[256];uint32_t col=0x80402010;
     for(int i=0;i<256;++i)lut[i]=(float)i/255.f;
     memcpy(src,p,12);memcpy(src+12,n,12);memcpy(src+24,&col,4);memcpy(src+28,u,8);

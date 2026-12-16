@@ -1,5 +1,9 @@
 // XDK DirectSound state model; see XdsDirectSound.h.
 #include "audio/xdsound/XdsDirectSound.h"
+#ifdef FUT_VITA
+#include "platform/vita/PackWorker.h"
+#include <array>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -107,8 +111,25 @@ void DirectSound::CommitListener() {
 // dirty bits stay set during the voices' commits and are cleared afterwards)
 void DirectSound::CommitDeferredSettings() {
     CommitListener();
+#ifdef FUT_VITA
+    // Only the game thread owns DirectSound settings. Listener and tables
+    // remain immutable through the join; each lane writes distinct voices.
+    std::array<Voice*,256> pending{};
+    unsigned count=0;
+    auto flush=[&](){
+        auto work=[&](unsigned a,unsigned b){for(unsigned i=a;i<b;++i)CommitVoice(*pending[i]);};
+        vita_cpu::EnginePool().Execute(count,work,vita_cpu::WorkKind::Audio,8,4);count=0;
+    };
+    for(auto& [id,v]:voices_)if(v.is3D){
+        if(!v.playing){v.dirty3D|=listenerDirty_;continue;}
+        if(!(v.dirty3D|listenerDirty_))continue;
+        pending[count++]=&v;if(count==pending.size())flush();
+    }
+    if(count)flush();
+#else
     for (auto& [id, v] : voices_)
         if (v.is3D) CommitVoice(v);
+#endif
     listenerDirty_ = 0;
 }
 

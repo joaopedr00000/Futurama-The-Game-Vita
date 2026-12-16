@@ -1,6 +1,7 @@
 // Native Vita entry point: the original game App, not a separate launcher.
 #include "core/Types.h"
 #include "platform/vita/CpuProfile.h"
+#include "platform/vita/PackWorker.h"
 #include "platform/vita/Diagnostics.h"
 #include "platform/vita/LogRetention.h"
 #include "platform/vita/LabPilot.h"
@@ -217,16 +218,17 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     SceIoStat labFlag{};
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
-    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0026.log":"ux0:data/futurama/boot_0026.log","w",stderr)!=nullptr;
+    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0027.log":"ux0:data/futurama/boot_0027.log","w",stderr)!=nullptr;
     if (logReady) {
         std::setvbuf(stderr,nullptr,_IONBF,0);
-        std::fprintf(stderr,"Futurama native ARM 00.26; target 30 FPS; newlib heap 224 MiB\n");
+        std::fprintf(stderr,"Futurama native ARM 00.27; target 30 FPS; newlib heap 224 MiB\n");
         CleanOldDiagnostics();
     }
     vita_lab::KeepAwake awake(labMode);
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
     vita_cpu::Detect();
+    vita_cpu::Main();
     Stage("DMR optional request");
     const int grow = sceAppMgrGrowMemory(16u * 1024 * 1024, 0);
     if (grow < 0) std::fprintf(stderr,"[RAM-bound][budget request refused; no allocation failure] continuing at SFO budget; check DMR on supported firmware\n");
@@ -307,8 +309,8 @@ int main() try {
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, misses33=0, steps = 0, remainder = 0;
     unsigned gameplayFrames=0;
-    FILE* perf=std::fopen("ux0:data/futurama/perf_0026.csv","w");
-    if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms,gameplay_frames,state_hits,state_writes,matrix_hits,matrix_writes,mesh_hits,mesh_misses,input_service_ms,audio_service_ms,save_service_ms,stream_ms,sound_requests_ms,audio_voices_ms,audio_spatial_ms,audio_publish_ms,audio_work_ms,audio_status_ms\n");std::fflush(perf);}
+    FILE* perf=std::fopen("ux0:data/futurama/perf_0027.csv","w");
+    if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms,gameplay_frames,state_hits,state_writes,matrix_hits,matrix_writes,mesh_hits,mesh_misses,input_service_ms,audio_service_ms,save_service_ms,stream_ms,sound_requests_ms,audio_voices_ms,audio_spatial_ms,audio_publish_ms,audio_work_ms,audio_status_ms,pool_draw_jobs,pool_draw_worker_items,pool_geometry_jobs,pool_geometry_worker_items,pool_skin_jobs,pool_skin_worker_items,pool_audio_jobs,pool_audio_worker_items,pool_wait_ms\n");std::fflush(perf);}
     u32 lastDraws = device.draws();
     auto lastCounters=device.GetCpuRenderCounters();
     vita_cpu::Main();
@@ -357,7 +359,15 @@ int main() try {
             if(perf){
                 const auto per=[&](vita_diag::Phase p){return double(vita_diag::stats[p].total)/frames/1000.;};
                 const auto sample=[&](vita_diag::Phase p){return vita_diag::sampledFrames?double(vita_diag::stats[p].total)/vita_diag::sampledFrames/1000.:0.;};
-                std::fprintf(perf,"00.26,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));std::fflush(perf);
+                std::fprintf(perf,"00.27,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));
+                {static std::array<vita_cpu::WorkStats,4> lastPool{};
+                 const auto& ps=vita_cpu::EnginePool().stats;unsigned long long wait=0;
+                 for(unsigned i=0;i<ps.size();++i){
+                    std::fprintf(perf,",%u,%u",ps[i].jobs-lastPool[i].jobs,ps[i].workerItems-lastPool[i].workerItems);
+                    wait+=ps[i].waitUs-lastPool[i].waitUs;lastPool[i]=ps[i];
+                 }
+                 std::fprintf(perf,",%.3f\n",double(wait)/frames/1000.);}
+                std::fflush(perf);
             }
             lastDraws=device.draws();lastCounters=counters;
             LogCores();

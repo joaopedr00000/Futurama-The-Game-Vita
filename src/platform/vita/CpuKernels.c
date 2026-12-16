@@ -45,9 +45,9 @@ void fut_skin_weight(const float* p,const float* n,const float* s,const float* r
 
 /* A whole bone per dispatch. NEON matrix columns are loaded once; original
  * bone/weight order is preserved, no extra allocation or shared writes. */
-void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const void* weights,unsigned nweights,
+void fut_skin_bone_range(const void* vertices,const void* normals,unsigned count,const void* weights,unsigned nweights,
     unsigned weight_stride,unsigned weight_offset,const float* s,const float* r,const float* t,
-    uint8_t* pos,uint8_t* nrm,unsigned stride){
+    uint8_t* pos,uint8_t* nrm,unsigned stride,unsigned begin,unsigned end){
     const uint8_t* wp=(const uint8_t*)weights;
     const uint8_t* pp=(const uint8_t*)vertices;
     const uint8_t* np=(const uint8_t*)normals;
@@ -59,7 +59,7 @@ void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const
     const float32x4_t na=vld1q_f32(ra),nb=vld1q_f32(rb),nc=vld1q_f32(rc);
 #endif
     for(unsigned i=0;i<nweights;++i,wp+=weight_stride){
-        uint16_t index;float weight;memcpy(&index,wp,2);if(index>=count)continue;
+        uint16_t index;float weight;memcpy(&index,wp,2);if(index>=count||index<begin||index>=end)continue;
         memcpy(&weight,wp+weight_offset,4);
         float p[3]={0},n[3]={0};
         if(pp)memcpy(p,pp+(size_t)index*12,12);
@@ -80,6 +80,12 @@ void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const
         fut_skin_weight(p,with_normals?n:0,s,r,t,weight,dst,nd);
 #endif
     }
+}
+
+void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const void* weights,unsigned nweights,
+    unsigned weight_stride,unsigned weight_offset,const float* s,const float* r,const float* t,
+    uint8_t* pos,uint8_t* nrm,unsigned stride){
+    fut_skin_bone_range(vertices,normals,count,weights,nweights,weight_stride,weight_offset,s,r,t,pos,nrm,stride,0,count);
 }
 
 void fut_index_bounds(const uint16_t* p,unsigned n,uint16_t* lo,uint16_t* hi){

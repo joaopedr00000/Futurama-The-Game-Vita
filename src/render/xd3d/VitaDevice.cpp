@@ -217,7 +217,7 @@ struct D3D11Device::Impl {
     std::vector<u16> indices;
     std::vector<u8> rgba;
     unsigned enabledLights=0;
-    vita_cpu::PackWorker packWorker;
+    vita_cpu::PackWorker& packWorker=vita_cpu::EnginePool();
     bool lightsValid=false;
     D3DMATRIX lightView{};
     std::array<D3DLIGHT8,8> cachedLights{};
@@ -469,7 +469,7 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     std::fprintf(stderr,"[perf][compat] state_cache=%d retained_vbo=%d index_cache=%d\n",int(impl_->stateCache),int(impl_->useVbo),int(impl_->useIndexCache));
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
     const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
-    std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=1024\n",int(vsync),int(parallel),vita_cpu::packMask);
+    std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=512\n",int(vsync),int(parallel),vita_cpu::packMask);
     std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
         w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
@@ -481,7 +481,8 @@ void D3D11Device::LogResources() const {
     std::fprintf(stderr,"[diag][combiner_cache] cumulative_hits=%u cumulative_misses=%u\n",impl_->combinerHits,impl_->combinerMisses);
     std::fprintf(stderr,"[diag][raster_cache] hits=%u misses=%u fbo_hits=%u fbo_misses=%u\n",impl_->rasterHits,impl_->rasterMisses,impl_->fboHits,impl_->fboMisses);
     std::fprintf(stderr,"[perf][renderer] light_hits=%u light_misses=%u material_hits=%u material_misses=%u pack_parallel=%u pack_serial=%u pack_main_us=%llu pack_wait_us=%llu\n",
-        impl_->lightHits,impl_->lightMisses,impl_->materialHits,impl_->materialMisses,impl_->packWorker.jobs,impl_->packWorker.serial,impl_->packWorker.mainUs,impl_->packWorker.waitUs);
+        impl_->lightHits,impl_->lightMisses,impl_->materialHits,impl_->materialMisses,impl_->packWorker.stats[0].jobs,impl_->packWorker.stats[0].serial,impl_->packWorker.stats[0].mainUs,impl_->packWorker.stats[0].waitUs);
+    impl_->packWorker.Log();
     std::fprintf(stderr,"[perf][gl_state] enabled=%d hits=%u writes=%u matrix_hits=%u matrix_writes=%u\n",int(impl_->stateCache),impl_->stateHits,impl_->stateWrites,impl_->matrixHits,impl_->matrixWrites);
     std::fprintf(stderr,"[perf][retained] index_hits=%u index_misses=%u vbo_hits=%u uploads=%u bytes=%u\n",impl_->indexHits,impl_->indexMisses,impl_->vboHits,impl_->vboUploads,impl_->vboBytes);
     size_t cacheBytes=0;
@@ -681,7 +682,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     };
     if(simple)++d.cKernelCalls;
-    d.packWorker.Execute(n,pack);
+    d.packWorker.Execute(n,pack,vita_cpu::WorkKind::Draw,simple?768:384,simple?192:96);
     }
     if(slot){slot->original.assign(source,source+sourceBytes);slot->src=streamSource;slot->key=cacheKey;}
     }

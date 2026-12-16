@@ -81,3 +81,20 @@ void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const
 #endif
     }
 }
+
+void fut_index_bounds(const uint16_t* p,unsigned n,uint16_t* lo,uint16_t* hi){
+    uint16_t a=65535,b=0;unsigned i=0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    if(n>=32){
+        uint16x8_t mn=vdupq_n_u16(65535),mx=vdupq_n_u16(0);
+        for(;i+8<=n;i+=8){uint16x8_t x=vld1q_u16(p+i);mn=vminq_u16(mn,x);mx=vmaxq_u16(mx,x);}
+        uint16x4_t x=vmin_u16(vget_low_u16(mn),vget_high_u16(mn));
+        uint16x4_t y=vmax_u16(vget_low_u16(mx),vget_high_u16(mx));
+        x=vpmin_u16(x,x);x=vpmin_u16(x,x);
+        y=vpmax_u16(y,y);y=vpmax_u16(y,y);
+        a=vget_lane_u16(x,0);b=vget_lane_u16(y,0);
+    }
+#endif
+    for(;i<n;++i){uint16_t x=p[i];if(x<a)a=x;if(x>b)b=x;}
+    *lo=a;*hi=b;
+}

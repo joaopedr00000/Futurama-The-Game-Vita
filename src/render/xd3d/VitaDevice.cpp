@@ -171,9 +171,46 @@ struct D3D11Device::Impl {
         Resource* src=nullptr;
         std::array<u32,7> key{};
         std::vector<u8> original;
+        GLuint vbo=0;
+        unsigned stable=0, vboBytes=0;
+        std::array<size_t,5> offsets{};
     };
     Packed scratch;
     std::array<PackSlot,64> packCache;
+    struct IndexSlot {
+        const u16* address=nullptr;
+        std::vector<u16> source,rebased;
+        u16 lo=0,hi=0;
+    };
+    std::array<IndexSlot,128> indexCache;
+    unsigned indexHits=0,indexMisses=0,vboHits=0,vboUploads=0,vboBytes=0;
+    bool useVbo=true,useIndexCache=true;
+    GLuint arrayBuffer=0;
+    void BindArray(GLuint id){
+        if(arrayBuffer!=id){glBindBuffer(GL_ARRAY_BUFFER,id);arrayBuffer=id;for(auto& x:pointerKnown)x=false;}
+    }
+    void DropVbo(PackSlot& s){
+        if(s.vbo){BindArray(0);glDeleteBuffers(1,&s.vbo);s.vbo=0;vboBytes-=s.vboBytes;s.vboBytes=0;}
+        s.stable=0;
+    }
+    GLuint RetainVbo(PackSlot& s,unsigned n,bool lit,bool tc,bool second){
+        if(s.vbo){++vboHits;return s.vbo;}
+        if(!useVbo||++s.stable<2)return 0;
+        const size_t sizes[]={size_t(n)*12,size_t(n)*16,lit?size_t(n)*12:0,tc?size_t(n)*8:0,second?size_t(n)*8:0};
+        const void* parts[]={s.p.positions3.data(),s.p.colors.data(),s.p.normals.data(),s.p.uv.data(),s.p.uv1.data()};
+        size_t bytes=0;for(unsigned i=0;i<5;++i){s.offsets[i]=bytes;bytes+=sizes[i];}
+        // Keep a small bounded retained GPU cache. Allocate without copying,
+        // then check the mapping before touching it (even on speedhack builds).
+        if(vboBytes+bytes>3*1024*1024 || vglMemFree(VGL_MEM_VRAM)+vglMemFree(VGL_MEM_RAM)<8*1024*1024+bytes)return 0;
+        GLuint id=0;glGenBuffers(1,&id);if(!id)return 0;
+        BindArray(id);glBufferData(GL_ARRAY_BUFFER,GLsizei(bytes),nullptr,GL_STATIC_DRAW);
+        void* ptr=glMapBuffer(GL_ARRAY_BUFFER,GL_WRITE_ONLY);
+        if(!ptr){BindArray(0);glDeleteBuffers(1,&id);return 0;}
+        for(unsigned i=0;i<5;++i)if(sizes[i])std::memcpy(static_cast<u8*>(ptr)+s.offsets[i],parts[i],sizes[i]);
+        if(!glUnmapBuffer(GL_ARRAY_BUFFER)){BindArray(0);glDeleteBuffers(1,&id);return 0;}
+        s.vbo=id;s.vboBytes=unsigned(bytes);vboBytes+=s.vboBytes;++vboUploads;
+        return id;
+    }
     unsigned cacheHits=0,cacheMisses=0,cKernelCalls=0;
     bool cacheEnabled=true;
     std::array<float,256> colorLut{};
@@ -231,6 +268,7 @@ struct D3D11Device::Impl {
         glActiveTexture(GL_TEXTURE0);glClientActiveTexture(GL_TEXTURE0);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);glDisableClientState(GL_NORMAL_ARRAY);
         glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_VERTEX_ARRAY);
+        glBindBuffer(GL_ARRAY_BUFFER,0);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);arrayBuffer=0;
         for(auto& x:client)x=-1;
         for(auto& x:pointerKnown)x=false;
         textureEnabled[0]=textureEnabled[1]=-1;boundTex[0]=boundTex[1]=~GLuint(0);
@@ -246,7 +284,7 @@ struct D3D11Device::Impl {
         for(auto& x:combiner)x.valid=false;
     }
     void CheckExternal(){
-        if(externalSeen!=vita_render::externalEpoch){externalSeen=vita_render::externalEpoch;InvalidateState();}
+        if(externalSeen!=vita_render::externalEpoch){externalSeen=vita_render::externalEpoch;ResetClient();InvalidateState();}
     }
     bool rasterValid=false;
     unsigned rasterHits=0,rasterMisses=0;
@@ -389,6 +427,7 @@ struct D3D11Device::Impl {
     }
     void Sweep() {
         boundFbo=~GLuint(0);
+        for(auto& slot:packCache)if(slot.src&&!slot.src->refs){DropVbo(slot);slot.src=nullptr;slot.original.clear();}
         for(auto i=tex.begin();i!=tex.end();) {
             if(i->first->refs){++i;continue;}
             auto& t=i->second;
@@ -425,6 +464,8 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
     impl_->cacheEnabled=sceIoGetstat("ux0:data/futurama/no_mesh_cache",&flag)<0;
     impl_->stateCache=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
+    impl_->useVbo=sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
+    impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
     const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
     std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=1024\n",int(vsync),int(parallel),vita_cpu::packMask);
@@ -441,6 +482,7 @@ void D3D11Device::LogResources() const {
     std::fprintf(stderr,"[perf][renderer] light_hits=%u light_misses=%u material_hits=%u material_misses=%u pack_parallel=%u pack_serial=%u pack_main_us=%llu pack_wait_us=%llu\n",
         impl_->lightHits,impl_->lightMisses,impl_->materialHits,impl_->materialMisses,impl_->packWorker.jobs,impl_->packWorker.serial,impl_->packWorker.mainUs,impl_->packWorker.waitUs);
     std::fprintf(stderr,"[perf][gl_state] enabled=%d hits=%u writes=%u matrix_hits=%u matrix_writes=%u\n",int(impl_->stateCache),impl_->stateHits,impl_->stateWrites,impl_->matrixHits,impl_->matrixWrites);
+    std::fprintf(stderr,"[perf][retained] index_hits=%u index_misses=%u vbo_hits=%u uploads=%u bytes=%u\n",impl_->indexHits,impl_->indexMisses,impl_->vboHits,impl_->vboUploads,impl_->vboBytes);
     size_t cacheBytes=0;
     for(const auto& e:impl_->packCache)cacheBytes+=e.original.capacity()+e.p.positions3.capacity()*12+e.p.normals.capacity()*12+e.p.colors.capacity()*16+e.p.uv.capacity()*8+e.p.uv1.capacity()*8;
     std::fprintf(stderr,"[perf][mesh_cache] hits=%u misses=%u c_kernel=%u bytes=%u\n",impl_->cacheHits,impl_->cacheMisses,impl_->cKernelCalls,unsigned(cacheBytes));
@@ -504,7 +546,21 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     for(u32 t=0;t<tc;++t){const u32 a=(fvf>>(16+2*t))&3;dims[t]=a==0?2:a==1?3:a==2?4:1;bytes+=4*dims[t];}
     if(bytes>streamStride){reject("FVF_stride_mismatch");return;}
     u64 lo=start,hi=u64(start)+count-1;
-    if(list){lo=~u64(0);hi=0;for(u32 i=0;i<count;i++){lo=std::min(lo,u64(list[i])+baseVertex);hi=std::max(hi,u64(list[i])+baseVertex);}}
+    Impl::IndexSlot* ix=nullptr;bool indexHit=false;
+    if(list){
+        u16 mn=0,mx=0;
+        if(d.useIndexCache&&count<=4096){
+            ix=&d.indexCache[((reinterpret_cast<uintptr_t>(list)>>1)^count)&127u];
+            indexHit=ix->address==list&&ix->source.size()==count&&std::memcmp(ix->source.data(),list,size_t(count)*2)==0;
+        }
+        if(indexHit){mn=ix->lo;mx=ix->hi;++d.indexHits;}
+        else {
+            fut_index_bounds(list,count,&mn,&mx);++d.indexMisses;
+            if(ix){ix->address=list;ix->lo=mn;ix->hi=mx;ix->source.assign(list,list+count);ix->rebased.clear();
+                if(mn){ix->rebased.resize(count);for(u32 i=0;i<count;++i)ix->rebased[i]=u16(list[i]-mn);}}
+        }
+        lo=u64(mn)+baseVertex;hi=u64(mx)+baseVertex;
+    }
     if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536){reject("vertex_index_out_of_range");return;}
     const u32 n=u32(hi-lo+1);
     if (!viewport.Width || !viewport.Height) return;
@@ -551,7 +607,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     auto& arrays=slot?slot->p:d.scratch;
     if(cached)++d.cacheHits;
     else {
-    if(slot)++d.cacheMisses;
+    if(slot){++d.cacheMisses;d.DropVbo(*slot);}
     if(rhw)arrays.positions.resize(n);else arrays.positions3.resize(n);
     arrays.colors.resize(n);
     if(lit)arrays.normals.resize(n);
@@ -634,10 +690,11 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     auto at=[&](u32 i){return u16((list?u64(list[i])+baseVertex:u64(start)+i)-lo);};
     if(primitive==PT_QUADLIST && count<4) return;
     if(primitive==PT_QUADLIST){for(u32 i=0;i+3<count;i+=4)d.indices.insert(d.indices.end(),{at(i),at(i+1),at(i+2),at(i),at(i+2),at(i+3)});}
-    else if(list && lo!=baseVertex){
+    else if(list && lo!=baseVertex && !ix){
         d.indices.resize(count);
         for(u32 i=0;i<count;++i)d.indices[i]=at(i);
     }
+    const u16* retainedIndices=ix&&!ix->rebased.empty()?ix->rebased.data():list;
     // Create texture objects before binding the destination (FBO creation changes current target).
     glActiveTexture(GL_TEXTURE0);
     glClientActiveTexture(GL_TEXTURE0);
@@ -743,8 +800,12 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
             glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
         }else ++d.lightHits;
     }
+    const GLuint gpuMesh=cached&&slot?d.RetainVbo(*slot,n,lit,tc,second):0;
+    d.BindArray(gpuMesh);
+    const auto ptr=[&](unsigned i,const void* p)->const void*{return gpuMesh?reinterpret_cast<const void*>(slot->offsets[i]):p;};
+    const void* normalPtr=ptr(2,arrays.normals.data());
     d.Client(2,GL_NORMAL_ARRAY,lit);
-    if(lit&&d.Pointer(2,arrays.normals.data(),3))glNormalPointer(GL_FLOAT,0,arrays.normals.data());
+    if(lit&&d.Pointer(2,normalPtr,3))glNormalPointer(GL_FLOAT,0,normalPtr);
     const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
     const std::array<u32,6> fk={u32(fog),rs[RS_FOGCOLOR],rs[RS_FOGTABLEMODE],rs[RS_FOGSTART],rs[RS_FOGEND],rs[RS_FOGDENSITY]};
     if(!d.stateCache||!d.fogValid||d.fogKey!=fk){d.fogValid=true;d.fogKey=fk;++d.stateWrites;
@@ -761,11 +822,14 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glActiveTexture(GL_TEXTURE0);d.TextureState(0,tex);
     if(tex&&tc){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
-    const void* vertexPtr=rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data());
+    const void* vertexPtr=ptr(0,rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data()));
+    const void* colorPtr=ptr(1,arrays.colors.data());
+    const void* uvPtr=ptr(3,arrays.uv.data());
+    const void* uv1Ptr=ptr(4,arrays.uv1.data());
     d.Client(0,GL_VERTEX_ARRAY,true);if(d.Pointer(0,vertexPtr,rhw?4:3))glVertexPointer(rhw?4:3,GL_FLOAT,0,vertexPtr);
-    d.Client(1,GL_COLOR_ARRAY,true);if(d.Pointer(1,arrays.colors.data(),4))glColorPointer(4,GL_FLOAT,0,arrays.colors.data());
+    d.Client(1,GL_COLOR_ARRAY,true);if(d.Pointer(1,colorPtr,4))glColorPointer(4,GL_FLOAT,0,colorPtr);
     d.Client(3,GL_TEXTURE_COORD_ARRAY,tex&&tc);
-    if(tex&&tc&&d.Pointer(3,arrays.uv.data(),2))glTexCoordPointer(2,GL_FLOAT,0,arrays.uv.data());
+    if(tex&&tc&&d.Pointer(3,uvPtr,2))glTexCoordPointer(2,GL_FLOAT,0,uvPtr);
     if(tex1||d.textureEnabled[1]!=0||d.client[4]!=0||!d.stateCache) {
         glActiveTexture(GL_TEXTURE1);
         glClientActiveTexture(GL_TEXTURE1);
@@ -774,14 +838,14 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         if(tex1){
         d.Wrap(textures[1],Address(ts1[TSS_ADDRESSU]),Address(ts1[TSS_ADDRESSV]));
         d.SetCombiner(1,ts1,rs[RS_TEXTUREFACTOR]);
-        if(d.Pointer(4,arrays.uv1.data(),2))glTexCoordPointer(2,GL_FLOAT,0,arrays.uv1.data());
+        if(d.Pointer(4,uv1Ptr,2))glTexCoordPointer(2,GL_FLOAT,0,uv1Ptr);
         }
         glActiveTexture(GL_TEXTURE0);
         glClientActiveTexture(GL_TEXTURE0);
     }
     { VD_SCOPE(Submit);
     if(!d.indices.empty()) glDrawRangeElements(mode,0,n-1,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
-    else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,list);
+    else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,retainedIndices);
     else glDrawArrays(mode,0,count);
     }
     if(!d.stateCache)d.ResetClient();

@@ -5,6 +5,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Exact bounds, arbitrary count and alignment, no read beyond input. */
+void fut_index_bounds(const uint16_t* p,unsigned n,uint16_t* lo,uint16_t* hi);
 /* All offsets are checked by the caller's FVF validation. -1 = absent. */
 void fut_pack_xyz(const uint8_t* src, unsigned stride, unsigned begin, unsigned end,
     int normal, int color, int uv0, unsigned uv0bytes, int uv1, unsigned uv1bytes,

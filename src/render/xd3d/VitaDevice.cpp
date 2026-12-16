@@ -2,6 +2,9 @@
 // The public class name is retained for the PC ABI; this file contains no D3D11 code.
 #include "render/xd3d/D3D11Device.h"
 #include "platform/vita/Diagnostics.h"
+#include "platform/vita/CpuProfile.h"
+#include "platform/vita/PackWorker.h"
+#include <psp2/io/stat.h>
 #include "engine/ni/NiObjects.h"
 #include "render/TextureDecode.h"
 #include "render/xd3d/VitaSwizzleBC.h"
@@ -100,7 +103,7 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
     const bool block = r.format == 0x0C || r.format == 0x0E || r.format == 0x0F;
     if (block) out.kind = r.format == 0x0C ? DecodedTexture::Kind::BC1 : r.format == 0x0E ? DecodedTexture::Kind::BC2
                                                                                         : DecodedTexture::Kind::BC3;
-    auto channel = [](u32 v, u32 mask, u8 empty) {
+    auto channelSlow = [](u32 v, u32 mask, u8 empty) {
         if (!mask) return empty;
         u32 shift = 0;
         while (!((mask >> shift) & 1)) ++shift;
@@ -109,6 +112,10 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
         const u32 max = (1u << bits) - 1, x = (v & mask) >> shift;
         return static_cast<u8>((x * 255 + max / 2) / max);
     };
+    struct ChannelMap {u32 mask=0,shift=0;std::array<u8,256> lut{};};
+    auto makeMap=[&](u32 mask,u8 empty){ChannelMap map{};map.mask=mask;map.shift=mask?std::countr_zero(mask):0;for(u32 i=0;i<256;++i)map.lut[i]=channelSlow(i<<map.shift,mask,empty);return map;};
+    const auto red=makeMap(m.r,0),green=makeMap(m.g,0),blue=makeMap(m.b,0),alpha=makeMap(m.a,255);
+    auto channel=[](u32 v,const ChannelMap& map){return map.lut[(v&map.mask)>>map.shift];};
     if (!r.width || !r.height || r.width > 4096 || r.height > 4096) return false;
     {
         const u32 w = r.width, h = r.height;
@@ -135,8 +142,7 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
                     const u8* p = src + off;
                     const u32 v = m.bytes == 2 ? u32(p[0] | p[1] << 8) : u32(p[0] | p[1] << 8 | p[2] << 16 | u32(p[3]) << 24);
                     u8* d = &rgba[(size_t(y) * w + x) * 4];
-                    d[0] = channel(v, m.r, 0), d[1] = channel(v, m.g, 0), d[2] = channel(v, m.b, 0);
-                    d[3] = channel(v, m.a, 0xFF);
+                    d[0]=channel(v,red);d[1]=channel(v,green);d[2]=channel(v,blue);d[3]=channel(v,alpha);
                     xoff = (xoff - xmask) & xmask;
                 }
                 yoff = (yoff - ymask) & ymask;
@@ -149,7 +155,7 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
 
 }
 struct D3D11Device::Impl {
-    struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; };
+    struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; GLenum wrapS=0,wrapT=0; };
     std::unordered_map<Resource*,Tex> tex;
     // vitaGL copies count*stride separately for every client attribute.
     // Tight arrays avoid redundant copies and overreading the final vertex.
@@ -159,6 +165,16 @@ struct D3D11Device::Impl {
     std::vector<u16> indices;
     std::vector<u8> rgba;
     unsigned enabledLights=0;
+    vita_cpu::PackWorker packWorker;
+    bool lightsValid=false;
+    D3DMATRIX lightView{};
+    std::array<D3DLIGHT8,8> cachedLights{};
+    unsigned lightCount=0,lightHits=0,lightMisses=0;
+    bool lightMaterialValid=false;
+    D3DMATERIAL8 cachedMaterial{};
+    std::array<u32,4> materialKey{};
+    unsigned materialHits=0,materialMisses=0;
+    bool fullPerf=true;
     std::array<u32,23> rasterKey{};
     bool rasterValid=false;
     unsigned rasterHits=0,rasterMisses=0;
@@ -192,12 +208,20 @@ struct D3D11Device::Impl {
     u32 width=960,height=544;
     double scale=1;
     Filter filter=Filter::Linear;
+    void Wrap(Resource* r,GLenum s,GLenum t){
+        auto it=tex.find(r);
+        if(it==tex.end())return;
+        auto& entry=it->second;
+        if(entry.wrapS!=s){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s);entry.wrapS=s;}
+        if(entry.wrapT!=t){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,t);entry.wrapT=t;}
+    }
     GLuint GetTexture(Resource* r) {
         if(!r || !r->refs) return 0;
         if(r->rendered) {boundFbo=~GLuint(0);return Target(r).id;}
         auto& t=tex[r];
         if(t.id&&t.rev==r->revision) {++vita_diag::hits;return t.id;}
         boundFbo=~GLuint(0);
+        t.wrapS=t.wrapT=0;
         VD_SCOPE(Texture);
         auto fail=[&](const char* why){vita_diag::Error("texture",r->id.c_str(),why);return GLuint(0);};
         size_t uploaded=0;
@@ -322,7 +346,12 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     std::fprintf(stderr,"[VMEM-bound][pool sample; bottleneck unknown] vitaGL VRAM total=%u free=%u KiB; RAM total=%u free=%u KiB\n",
         unsigned(vglMemTotal(VGL_MEM_VRAM)/1024),unsigned(vglMemFree(VGL_MEM_VRAM)/1024),unsigned(vglMemTotal(VGL_MEM_RAM)/1024),unsigned(vglMemFree(VGL_MEM_RAM)/1024));
     // The main loop paces 30 FPS; allow the display callback to synchronize each buffer.
-    vglWaitVblankStart(GL_TRUE);
+    SceIoStat flag{};
+    const bool vsync=sceIoGetstat("ux0:data/futurama/vsync",&flag)>=0;
+    vglWaitVblankStart(vsync?GL_TRUE:GL_FALSE);
+    impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
+    const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
+    std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=1024\n",int(vsync),int(parallel),vita_cpu::packMask);
     std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
         w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
@@ -330,6 +359,8 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
 void D3D11Device::LogResources() const {
     std::fprintf(stderr,"[diag][combiner_cache] cumulative_hits=%u cumulative_misses=%u\n",impl_->combinerHits,impl_->combinerMisses);
     std::fprintf(stderr,"[diag][raster_cache] hits=%u misses=%u fbo_hits=%u fbo_misses=%u\n",impl_->rasterHits,impl_->rasterMisses,impl_->fboHits,impl_->fboMisses);
+    std::fprintf(stderr,"[perf][renderer] light_hits=%u light_misses=%u material_hits=%u material_misses=%u pack_parallel=%u pack_serial=%u pack_main_us=%llu pack_wait_us=%llu\n",
+        impl_->lightHits,impl_->lightMisses,impl_->materialHits,impl_->materialMisses,impl_->packWorker.jobs,impl_->packWorker.serial,impl_->packWorker.mainUs,impl_->packWorker.waitUs);
     uint64_t live[6]{}, dead[6]{};
     unsigned count[6]{};
     for(const auto& ptr:resources_){
@@ -376,6 +407,7 @@ void D3D11Device::Swap(u32){
     vglSwapBuffers(GL_FALSE);
     impl_->InvalidateRaster();
     for(auto& state:impl_->combiner)state.valid=false;
+    impl_->lightsValid=false;impl_->lightMaterialValid=false;
     impl_->Sweep();
 }
 void D3D11Device::DrawVertices(u32 p,u32 start,u32 n){Draw(p,nullptr,n,start);}
@@ -429,7 +461,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
     { VD_SCOPE(Pack);
-    for(u32 i=0;i<n;++i){
+    auto pack=[&](unsigned begin,unsigned end){
+    for(u32 i=begin;i<end;++i){
         auto* pos=rhw?d.positions[i].data():d.positions3[i].data();
         auto* color=d.colors[i].data();
         const u8* p=streamSource->data.data()+size_t(lo+i)*streamStride;
@@ -483,6 +516,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
             pos[2]=(2*pos[2]-1)*w;pos[3]=w;
         }
     }
+    };
+    d.packWorker.Execute(n,pack);
     }
     GLenum mode=GL_TRIANGLES;
     switch(primitive){case PT_POINTLIST:mode=GL_POINTS;break;case PT_LINELIST:mode=GL_LINES;break;
@@ -540,6 +575,9 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     // Fixed-function approximation of the original material and world-space light state.
     Enable(GL_LIGHTING,lit);
     if(lit){
+        const std::array<u32,4> mk={rs[RS_AMBIENT],rs[RS_NORMALIZENORMALS],rs[RS_SPECULARENABLE],u32(vertexEmission)|(u32(vertexAmbient)<<1)|(u32(vertexDiffuse)<<2)};
+        if(!d.lightMaterialValid||d.materialKey!=mk||std::memcmp(&d.cachedMaterial,&material,sizeof material)){
+            d.lightMaterialValid=true;d.materialKey=mk;d.cachedMaterial=material;++d.materialMisses;
         // Stop tracking before updating constants. Otherwise vitaGL ignores
         // material writes to properties tracked by the previous mesh.
         glDisable(GL_COLOR_MATERIAL);
@@ -556,6 +594,14 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                 vertexAmbient && vertexDiffuse ? GL_AMBIENT_AND_DIFFUSE : vertexAmbient ? GL_AMBIENT : GL_DIFFUSE);
             glEnable(GL_COLOR_MATERIAL);
         }
+
+        }else ++d.materialHits;
+        std::array<D3DLIGHT8,8> currentLights{};
+        unsigned currentCount=0;
+        for(u32 index:activeLights){if(currentCount==8)break;currentLights[currentCount++]=lights.at(index);}
+        if(!d.lightsValid||d.lightCount!=currentCount||std::memcmp(currentLights.data(),d.cachedLights.data(),currentCount*sizeof(D3DLIGHT8))||
+           std::memcmp(&d.lightView,&transforms[TS_VIEW],sizeof(D3DMATRIX))){
+            d.lightsValid=true;d.lightCount=currentCount;d.cachedLights=currentLights;d.lightView=transforms[TS_VIEW];++d.lightMisses;
         // GL light positions are transformed at upload. Use view only, not the object's world matrix.
         glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);
         u32 k=0;
@@ -577,7 +623,10 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
         for(unsigned old=k;old<d.enabledLights;++old)glDisable(GL_LIGHT0+old);
         d.enabledLights=k;
-        glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
+
+
+            glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
+        }else ++d.lightHits;
         glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,0,d.normals.data());
     }
     const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
@@ -591,8 +640,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glFogf(GL_FOG_DENSITY,std::max(0.0f,AsFloat(rs[RS_FOGDENSITY])));
     }
     glActiveTexture(GL_TEXTURE0);Enable(GL_TEXTURE_2D,tex&&tc);glBindTexture(GL_TEXTURE_2D,tex);
-    if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
+    if(tex&&tc){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
     glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(rhw?4:3,GL_FLOAT,0,rhw?static_cast<const void*>(d.positions.data()):static_cast<const void*>(d.positions3.data()));
     glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,d.colors.data());
@@ -605,8 +653,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glClientActiveTexture(GL_TEXTURE1);
         glEnable(GL_TEXTURE_2D);
         glBindTexture(GL_TEXTURE_2D,tex1);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(ts1[TSS_ADDRESSU]));
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(ts1[TSS_ADDRESSV]));
+        d.Wrap(textures[1],Address(ts1[TSS_ADDRESSU]),Address(ts1[TSS_ADDRESSV]));
         d.SetCombiner(1,ts1,rs[RS_TEXTUREFACTOR]);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2,GL_FLOAT,0,d.uv1.data());

@@ -6,6 +6,7 @@
 namespace fut::vita_cpu {
 inline std::atomic<int> audioMask{0x40000};
 inline int mainMask=0x30000;
+inline int packMask=0x20000;
 inline int Probe(SceSize,void*) {
     SceKernelThreadInfo info{};info.size=sizeof info;
     int rc=sceKernelGetThreadInfo(sceKernelGetThreadId(),&info);
@@ -21,7 +22,8 @@ inline void Detect(){
         if(start<0 || wait>=0)sceKernelDeleteThread(id);
     }
     const bool four=id>=0 && start>=0 && wait>=0 && result==3;
-    mainMask=four?0x70000:0x30000;
+    mainMask=four?0x30000:0x10000;
+    packMask=four?0x40000:0x20000;
     audioMask.store(four?0x80000:0x40000,std::memory_order_release);
     std::fprintf(stderr,"[cpu][capability] profile=%s core3_execution=%d create=0x%08X start=0x%08X wait=0x%08X exit=0x%08X main_target=0x%X audio_target=0x%X plugin_identity=not_verified\n",four?"4-core":"3-core",int(four),unsigned(id),unsigned(start),unsigned(wait),unsigned(result),mainMask,audioMask.load());
 }

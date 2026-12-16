@@ -1,0 +1,26 @@
+#pragma once
+#include "game/input/Pad.h"
+#include <algorithm>
+#include <cmath>
+namespace fut::vita_lab {
+struct Stick { float x=0,y=0; };
+// Solve world direction = forward * Y + right * X, even for skew camera axes.
+inline Stick CameraStick(float dx,float dz,float ax,float az,float bx,float bz,float speed){
+    const float det=ax*bz-az*bx;
+    if(std::fabs(det)<=0.05f)return {};
+    const float sy=(dx*bz-dz*bx)/det, sx=(ax*dz-az*dx)/det;
+    const float norm=std::max(1.f,std::sqrt(sx*sx+sy*sy));
+    return {sx/norm*speed,sy/norm*speed};
+}
+inline bool ApplyButton(input::GamepadState& pad,unsigned b){
+    if(b>=16)return false;
+    constexpr unsigned digital[]={4,8,1,2,0,0,0,0,0,0,16,32,64,128,0,0};
+    constexpr unsigned analog[]={99,99,99,99,2,1,3,0,6,7,99,99,99,99,5,4};
+    if(digital[b])pad.buttons|=digital[b];
+    else if(analog[b]<8)pad.analog[analog[b]]=255;
+    return true;
+}
+inline bool StepJump(bool grounded,bool supportedAhead,bool climbing,float rise,float length,unsigned attempts,unsigned long long elapsed){
+    return grounded&&supportedAhead&&!climbing&&rise>0.6f&&length<4.f&&length>0.35f&&!attempts&&elapsed>1500000;
+}
+}

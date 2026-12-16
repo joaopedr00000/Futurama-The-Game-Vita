@@ -1,6 +1,7 @@
 #pragma once
 // Offline test driver. Never changes health, collision, script flags or completion records.
 #include "core/fs/Vfs.h"
+#include "platform/vita/LabControls.h"
 #include "game/app/App.h"
 #include "game/app/Contexts.h"
 #include "game/app/Frontend.h"
@@ -249,11 +250,7 @@ public:
         const u64 now=Now();const bool pulse=now-lastPulse>=400000;
         auto press=[&](unsigned button){if(pulse&&button<pad.analog.size()){pad.analog[button]=255;lastPulse=now;}};
         auto pressBinding=[&](unsigned b){
-            if(!pulse||b>=16)return;
-            constexpr unsigned digital[]={4,8,1,2,0,0,0,0,0,0,16,32,64,128,0,0};
-            constexpr unsigned analog[]={99,99,99,99,2,1,3,0,6,7,99,99,99,99,5,4};
-            if(digital[b])pad.buttons|=digital[b];else if(analog[b]<8)pad.analog[analog[b]]=255;
-            lastPulse=now;
+            if(pulse&&ApplyButton(pad,b))lastPulse=now;
         };
         const auto* loaded=app.ingame?app.ingame->Level():nullptr;
         const auto* l=loaded?loaded->level.get():nullptr;
@@ -306,7 +303,15 @@ public:
                 if(!goalName.empty()){
                     float distance=Dist(pos,goal);
                     if(distance+0.75f<closestGoal){closestGoal=distance;goalProgress=now;}
-                    if(distance<2.5f && objectiveKind!="navigate"){
+                    bool spatialReady=distance<0.75f;
+                    if(objectiveKind=="script_button"&&l->scriptTriggers){
+                        if(auto* group=l->scriptTriggers->Get(objectiveHandle))for(auto child:group->children){
+                            auto* ch=l->scriptTriggers->Get(child);
+                            if(ch&&(ch->kind==game::ScriptTrigger::Box||ch->kind==game::ScriptTrigger::Sphere)&&ch->state)spatialReady=true;
+                        }
+                    }
+                    const float nearRadius=objectiveKind=="volume"||objectiveKind=="collect"?0.55f:1.25f;
+                    if((objectiveKind=="script_button"?spatialReady:distance<nearRadius) && objectiveKind!="navigate"){
                         if(!interactionSince)interactionSince=now;
                         // Y is the original interaction button; X/A attack.
                         // Do not treat reaching a scripted object as completing its objective.
@@ -321,7 +326,7 @@ public:
                             std::fprintf(stderr,"[lab][interaction trial ended] target=%s attempts=%u (not objective completion)\n",goalName.c_str(),attempts[goalName]);
                             goalName.clear();route.clear();interactionSince=0;
                         }
-                    }else if(distance<1.8f){
+                    }else if(distance<1.8f && objectiveKind=="navigate"){
                         targets.insert(goalName);
                         std::fprintf(stderr,"[lab][waypoint reached] %s\n",goalName.c_str());
                         goalName.clear();route.clear();retries=0;
@@ -348,17 +353,10 @@ public:
                         A.y=B.y=0;ni::Unitize(A);ni::Unitize(B);
                         // Invert the actual Steer() basis (not a transpose:
                         // projected camera axes are not always orthogonal).
-                        const float det=A.x*B.z-A.z*B.x;
-                        float sx=0,sy=0;
-                        if(std::fabs(det)>0.05f){
-                            sy=(dx*B.z-dz*B.x)/det;
-                            sx=(A.x*dz-A.z*dx)/det;
-                        }
-                        const float norm=std::max(1.f,std::sqrt(sx*sx+sy*sy));
-                        const float speed=std::clamp(length/4.f,0.35f,0.85f);
-                        pad.thumbLX=s16(std::clamp(sx/norm*speed,-1.f,1.f)*32767);
-                        pad.thumbLY=s16(std::clamp(sy/norm*speed,-1.f,1.f)*32767);
-                        if(player.firstPerson){pad.thumbLX=pad.thumbLY=0;pressBinding(player.actions.Binding(0x19));}
+                        const auto stick=CameraStick(dx,dz,A.x,A.z,B.x,B.z,std::clamp(length/4.f,0.35f,0.85f));
+                        pad.thumbLX=s16(std::clamp(stick.x,-1.f,1.f)*32767);
+                        pad.thumbLY=s16(std::clamp(stick.y,-1.f,1.f)*32767);
+                        if(player.firstPerson){pad.thumbLX=pad.thumbLY=0;pressBinding(player.actions.Binding(player.actions.Binding(8)!=0xFF?20:(player.actions.Binding(20)!=0xFF?20:16)));}
                         if(player.OnLadder()){pad.thumbLX=0;pad.thumbLY=q.y>=pos.y?24000:-24000;}
                         // Check ahead at bounded frequency; do not blindly run off ledges.
                         if(now-lastGroundCheck>300000 && player.OnGround()){
@@ -373,7 +371,7 @@ public:
                     }
                     action="navigate";
                     // Xbox action 0x18 is B in this engine, not A.
-                    if(player.OnGround()&&groundAhead&&!player.OnLadder()&&!player.OnLedge()&&q.y-pos.y>0.6f&&length<4.f&&length>0.35f&&segmentJumps<1&&now-lastJump>1500000&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
+                    if(StepJump(player.OnGround(),groundAhead,player.OnLadder()||player.OnLedge(),q.y-pos.y,length,segmentJumps,now-lastJump)&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
                     else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
                     else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<2.f){press(3);action="near_interaction_Y";}
                     if(now-segmentSince>5000000){

@@ -24,13 +24,14 @@ enum class ScreenAnchor : u8 {
     None,                                             // a fraction (or pixel) of the real canvas: fades, full layers
     Left,                                             // keeps its distance from the left edge
     Right,                                            // keeps its distance from the right edge
-    Stretch,                                          // stretch a full-screen 640x480 picture, preserving texel coordinates
     Centre,                                           // stays centred (the 4:3 pictures: movies, loading screens)
+    Stretch,                                          // stretch a full-screen picture, preserving texel coordinates
 };
 
 struct ScreenCanvas {
     static constexpr u32 kWidth43 = 640, kHeight = 480;
     static u32 width;                                 // 640, or round(480 x aspect) rounded to even (GameMain)
+    static f32 StretchPixelX(f32 x,u32 targetWidth) { return f32((double(x)+0.5)*targetWidth/kWidth43-0.5); }
     static bool Wide() { return width != kWidth43; }
     static double Expansion() { return double(width) / kWidth43; }   // k: 1 at 4:3, 1.3344 at 16:9 (854)
     // A fraction of the 640-wide picture as a fraction of the canvas, by the anchor (None: unchanged).

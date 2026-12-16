@@ -606,7 +606,7 @@ void NiXBoxRenderer::BuildScreenTexture(ni::NiScreenTexture& t, NiVBChip*& chipO
             const size_t i = size_t(r) * 4 + k;
             const bool right = (k >> 1) != 0, bottom = (k & 1) != 0;
             pos[2 * i] = right ? x1 : F(xL);
-            if(stretch) pos[2*i]=F((double(pos[2*i])+0.5)*double(W)/ni::ScreenCanvas::kWidth43-0.5);
+            if(stretch) pos[2*i]=ni::ScreenCanvas::StretchPixelX(pos[2*i],u32(W));
             pos[2 * i + 1] = bottom ? y1 : F(yT);
             col[4 * i] = q.color.r, col[4 * i + 1] = q.color.g, col[4 * i + 2] = q.color.b, col[4 * i + 3] = q.color.a;
             uv[2 * i] = right ? u1 : u0;

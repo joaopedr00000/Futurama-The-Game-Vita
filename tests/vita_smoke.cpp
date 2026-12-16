@@ -1,5 +1,6 @@
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"
+#include "platform/vita/LabControls.h"
 #include "render/xd3d/VitaSwizzleBC.h"
 #include "game/input/VitaExtraButtons.h"
 #include "render/nixbox/VitaTriangles.h"
@@ -64,6 +65,9 @@ static void Graphics() {
     assert(ScreenCanvas::X(1, ScreenAnchor::Right) == 1);
     assert(ScreenCanvas::X(.5f, ScreenAnchor::Centre) == .5f);
     assert(ScreenCanvas::BandLeft(ScreenAnchor::Centre) == 104);
+    assert(ScreenCanvas::StretchPixelX(-.5f,848)==-.5f);
+    assert(ScreenCanvas::StretchPixelX(639.5f,848)==847.5f);
+    assert(ScreenCanvas::StretchPixelX(255.5f,848)==338.7f);
 
     for (u32 fmt : {0xC, 0xE, 0xF, 0x24}) {
         Resource* t = d.CreateTexture2(64, 32, 3, 0, fmt);
@@ -114,7 +118,26 @@ static void PhysicalControls() {
     input::VitaExtraButtons(s,true);
     assert(s.buttons==0xc0 && s.analog[4]==255 && s.analog[5]==255 && s.analog[6]==255);
 }
+static void LabControls(){
+    using namespace vita_lab;
+    auto a=CameraStick(1,0,1,0,0,1,1);
+    assert(a.x==0 && a.y==1);
+    auto b=CameraStick(0,1,1,0,0.6f,0.8f,0.7f);
+    assert(std::fabs(b.y+0.6f*b.x)<1e-5f && b.x>0);
+    auto c=CameraStick(1,0,1,0,1,0,1);
+    assert(c.x==0 && c.y==0);
+    input::GamepadState p{};
+    assert(ApplyButton(p,input::kButtonY)&&p.analog[3]==255);
+    assert(ApplyButton(p,input::kButtonB)&&p.analog[1]==255);
+    assert(ApplyButton(p,input::kDPadLeft)&&p.buttons==4);
+    assert(!ApplyButton(p,255));
+    assert(!StepJump(true,true,false,0,2,0,2000000));
+    assert(!StepJump(true,true,false,1,2,1,2000000));
+    assert(!StepJump(true,false,false,1,2,0,2000000));
+    assert(StepJump(true,true,false,1,2,0,2000000));
+}
 int main() {
+    LabControls();
     TextureBlocks();
     PhysicalControls();
     Audio();

@@ -1,3 +1,4 @@
+#include "platform/vita/LogRetention.h"
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"
 #include "platform/vita/LabControls.h"

@@ -2,6 +2,7 @@
 #include "core/Types.h"
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/Diagnostics.h"
+#include "platform/vita/LogRetention.h"
 #include "platform/vita/LabPilot.h"
 #include "platform/vita/KeepAwake.h"
 #include "core/XbeImage.h"
@@ -44,6 +45,36 @@ namespace {
 const char* stage = "entry";
 void Stage(const char* s) { stage=s; std::fprintf(stderr,"[boot][bottleneck unknown] %s\n",s); }
 constexpr const char* root = "ux0:data/futurama";
+void CleanOldDiagnostics() {
+    SceIoStat opt{};
+    if (sceIoGetstat("ux0:data/futurama/keep_logs",&opt)>=0) {
+        std::fprintf(stderr,"[logs][cleanup] disabled by keep_logs\n");
+        return;
+    }
+    const SceUID dir=sceIoDopen(root);
+    if (dir<0) { std::fprintf(stderr,"[logs][cleanup] open failed=0x%08X\n",unsigned(dir)); return; }
+    std::vector<std::string> candidates;
+    int rc=0;
+    SceIoDirent entry{};
+    while ((rc=sceIoDread(dir,&entry))>0) {
+        if (SCE_S_ISREG(entry.d_stat.st_mode) && vita_logs::Obsolete(entry.d_name))
+            candidates.emplace_back(entry.d_name);
+        entry={};
+    }
+    sceIoDclose(dir);
+    if (rc<0) { std::fprintf(stderr,"[logs][cleanup] scan failed=0x%08X; no files removed\n",unsigned(rc)); return; }
+    unsigned removed=0, failed=0;
+    for (const auto& name:candidates) {
+        const std::string path=std::string(root)+"/"+name;
+        SceIoStat stat{};
+        if (sceIoGetstat(path.c_str(),&stat)<0 || !SCE_S_ISREG(stat.st_mode)) { ++failed; continue; }
+        const int result=sceIoRemove(path.c_str());
+        if (result>=0) ++removed;
+        else { ++failed; std::fprintf(stderr,"[logs][cleanup] failed %s: 0x%08X\n",name.c_str(),unsigned(result)); }
+    }
+    std::fprintf(stderr,"[logs][cleanup] build=%04u removed=%u failed=%u\n",vita_logs::build,removed,failed);
+}
+
 constexpr u64 kFrameUs = 1000000 / 30;
 constexpr u64 kRamBudget = 381ull * 1024 * 1024;
 constexpr u64 kVmemBudget = 112ull * 1024 * 1024;
@@ -186,9 +217,12 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     SceIoStat labFlag{};
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
-    std::freopen(labMode?"ux0:data/futurama/lab_boot_0023.log":"ux0:data/futurama/boot.log","w",stderr);
-    std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.23; target 30 FPS; newlib heap 224 MiB\n");
+    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0024.log":"ux0:data/futurama/boot_0024.log","w",stderr)!=nullptr;
+    if (logReady) {
+        std::setvbuf(stderr,nullptr,_IONBF,0);
+        std::fprintf(stderr,"Futurama native ARM 00.24; target 30 FPS; newlib heap 224 MiB\n");
+        CleanOldDiagnostics();
+    }
     vita_lab::KeepAwake awake(labMode);
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
@@ -273,7 +307,7 @@ int main() try {
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, misses33=0, steps = 0, remainder = 0;
     unsigned gameplayFrames=0;
-    FILE* perf=std::fopen("ux0:data/futurama/perf_0023.csv","w");
+    FILE* perf=std::fopen("ux0:data/futurama/perf_0024.csv","w");
     if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms,gameplay_frames,state_hits,state_writes,matrix_hits,matrix_writes,mesh_hits,mesh_misses,input_service_ms,audio_service_ms,save_service_ms,stream_ms,sound_requests_ms,audio_voices_ms,audio_spatial_ms,audio_publish_ms,audio_work_ms,audio_status_ms\n");std::fflush(perf);}
     u32 lastDraws = device.draws();
     auto lastCounters=device.GetCpuRenderCounters();
@@ -323,7 +357,7 @@ int main() try {
             if(perf){
                 const auto per=[&](vita_diag::Phase p){return double(vita_diag::stats[p].total)/frames/1000.;};
                 const auto sample=[&](vita_diag::Phase p){return vita_diag::sampledFrames?double(vita_diag::stats[p].total)/vita_diag::sampledFrames/1000.:0.;};
-                std::fprintf(perf,"00.23,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));std::fflush(perf);
+                std::fprintf(perf,"00.24,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));std::fflush(perf);
             }
             lastDraws=device.draws();lastCounters=counters;
             LogCores();

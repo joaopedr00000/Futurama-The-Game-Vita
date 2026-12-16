@@ -223,7 +223,7 @@ if(FUT_VITA)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.21 NAME "Futurama Vita (30 FPS test)"
+        VERSION 00.22 NAME "Futurama Vita (30 FPS test)"
         FILE assets/vita/prompts/cross.png prompts/cross.png
              assets/vita/prompts/circle.png prompts/circle.png
              assets/vita/prompts/square.png prompts/square.png
@@ -256,7 +256,7 @@ if(FUT_VITA)
         list(APPEND lab_inputs "${asset}")
     endforeach()
     add_custom_command(OUTPUT "${lab_sfo}"
-        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.21 -s TITLE_ID=FUTL00001
+        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.22 -s TITLE_ID=FUTL00001
                 "Futurama Vita AI Lab" "${lab_sfo}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
         VERBATIM)

@@ -315,10 +315,9 @@ void App::FlushRenderer() {                           // orig: 0x0002A660
 }
 
 void App::StepServices() {                            // orig: vf28 0x000D2660
-    input.HandleDeviceChanges(services.deviceChanges);   // Input_HandleDeviceChanges 0x0009C1D0
-    input.Update(g_frameStep, services.readPad);      // Input_Update 0x0009BEA0
-    UpdateSound(Sound(), CurrentLevel());             // the sound system's vt+4 Update 0x000CBD40 (vt+8: a nop)
-    memoryCards->Step();                              // 0x000E5380
+    { VD_SCOPE(InputService); input.HandleDeviceChanges(services.deviceChanges); input.Update(g_frameStep, services.readPad); }
+    { VD_SCOPE(AudioService); UpdateSound(Sound(), CurrentLevel()); }
+    { VD_SCOPE(SaveService); memoryCards->Step(); }
 }
 
 bool App::OnIdle() {                                  // orig: 0x000A2CB0

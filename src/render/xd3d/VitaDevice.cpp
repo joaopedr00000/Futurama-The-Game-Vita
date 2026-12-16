@@ -463,9 +463,10 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     vglWaitVblankStart(vsync?GL_TRUE:GL_FALSE);
     impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
     impl_->cacheEnabled=sceIoGetstat("ux0:data/futurama/no_mesh_cache",&flag)<0;
-    impl_->stateCache=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
-    impl_->useVbo=sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
-    impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
+    impl_->stateCache=sceIoGetstat("ux0:data/futurama/experimental_gl_state",&flag)>=0 && sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
+    impl_->useVbo=sceIoGetstat("ux0:data/futurama/experimental_vbo",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
+    impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/experimental_index_cache",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
+    std::fprintf(stderr,"[perf][compat] state_cache=%d retained_vbo=%d index_cache=%d\n",int(impl_->stateCache),int(impl_->useVbo),int(impl_->useIndexCache));
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
     const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
     std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=1024\n",int(vsync),int(parallel),vita_cpu::packMask);
@@ -599,7 +600,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const u32 texOffset=colorOffset+(hasD?4:0)+(hasS?4:0);
     const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
     const std::array<u32,7> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
-    const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=24;
+    const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=24&&!renderState[RS_STENCILENABLE];
     auto* slot=useCache?&d.packCache[((reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^fvf^(stage<<5)^(second?0x40u:0))&63u]:nullptr;
     const size_t sourceBytes=size_t(n)*streamStride;
     const bool cached=slot&&slot->src==streamSource&&slot->key==cacheKey&&slot->original.size()==sourceBytes&&
@@ -608,6 +609,9 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(cached)++d.cacheHits;
     else {
     if(slot){++d.cacheMisses;d.DropVbo(*slot);}
+    // Hoist immutable screen-space scales and render flags outside vertex loops.
+    const float viewportW=float(std::max(1u,viewport.Width)), viewportH=float(std::max(1u,viewport.Height));
+    const bool normalizeProjected=renderState[RS_NORMALIZENORMALS]!=0;
     if(rhw)arrays.positions.resize(n);else arrays.positions3.resize(n);
     arrays.colors.resize(n);
     if(lit)arrays.normals.resize(n);
@@ -654,7 +658,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                     const float x=v[0],y=v[1],z=v[2];
                     for(int c=0;c<3;++c) v[c]=x*m[0][c]+y*m[1][c]+z*m[2][c]+v[3]*m[3][c];
                 }
-                if(generated==1 && renderState[RS_NORMALIZENORMALS]) {
+                if(generated==1 && normalizeProjected) {
                     const float len=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
                     if(len>0) for(int c=0;c<3;++c)v[c]/=len;
                 }
@@ -670,8 +674,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
         if(rhw){
             const float w=pos[3]!=0?1/pos[3]:1;
-            pos[0]=(2*(pos[0]+dx-viewport.X)/std::max(1u,viewport.Width)-1)*w;
-            pos[1]=(1-2*(pos[1]+dy-viewport.Y)/std::max(1u,viewport.Height))*w;
+            pos[0]=(2*(pos[0]+dx-viewport.X)/viewportW-1)*w;
+            pos[1]=(1-2*(pos[1]+dy-viewport.Y)/viewportH)*w;
             pos[2]=(2*pos[2]-1)*w;pos[3]=w;
         }
     }
@@ -713,7 +717,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         rs[RS_ALPHABLENDENABLE],rs[RS_SRCBLEND],rs[RS_DESTBLEND],rs[RS_ALPHATESTENABLE],rs[RS_ALPHAFUNC],rs[RS_ALPHAREF],
         rs[RS_CULLMODE],rs[RS_FRONTFACE],rs[RS_STENCILENABLE],rs[RS_STENCILFUNC],rs[RS_STENCILREF],rs[RS_STENCILMASK],
         rs[RS_STENCILWRITEMASK],rs[RS_STENCILFAIL],rs[RS_STENCILZFAIL],rs[RS_STENCILPASS],rs[RS_BLENDOP],rs[RS_COLORWRITEENABLE]};
-    if(!d.rasterValid||d.rasterKey!=raster){
+    if(!d.rasterValid||d.rasterKey!=raster||rs[RS_STENCILENABLE]){
     d.rasterKey=raster;d.rasterValid=true;++d.rasterMisses;
     Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);glDepthFunc(Compare(rs[RS_ZFUNC]));
     const bool bias=!rhw && rs[RS_SOLIDOFFSETENABLE];

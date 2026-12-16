@@ -9,8 +9,8 @@
 #include <cstdint>
 #include <algorithm>
 namespace fut::vita_diag {
-enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, Count };
-inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot"};
+enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, InputService, AudioService, SaveService, Count };
+inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot","input_service","audio_service","save_service"};
 struct Stat { uint64_t total=0,max=0; unsigned count=0; };
 inline Stat stats[Count]{}, frameStats[Count]{};
 inline unsigned frame=0, sampledFrames=0, errors=0, skipped=0, uploads=0, hits=0, files=0, misses=0;
@@ -31,7 +31,7 @@ inline void Error(const char* kind,const char* name,const char* reason,int code=
 inline void Slow(uint64_t us){
     if(us<40000)return;
     // One detailed line every 15 frames; report all spikes in aggregate.
-    if(frame%15!=0 && !verbose)return;
+    if(!verbose)return;
     std::fprintf(stderr,"[diag][slow] frame=%u wall_us=%llu",frame,(unsigned long long)us);
     for(unsigned i=0;i<Count;++i)if(frameStats[i].count)std::fprintf(stderr," %s_us=%llu",names[i],(unsigned long long)frameStats[i].total);
     std::fputc('\n',stderr);

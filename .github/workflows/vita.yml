@@ -57,7 +57,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cmake --build build-vita --parallel 4 -- -k 2>&1 | tee build-vita/compile.log
+          rc=0
+          cmake --build build-vita --parallel 4 -- -k 2>&1 | tee build-vita/compile.log || rc=$?
+          if test -s build-vita/fut_vita; then
+            arm-vita-eabi-readelf -lW build-vita/fut_vita | tee build-vita/elf-segments.txt
+          fi
+          test "$rc" -eq 0
           test -s build-vita/Futurama-Vita-experimental.vpk
           test -s build-vita/Futurama-Vita-lab.vpk
       - name: Generate symbol table
@@ -88,7 +93,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: compile-log
-          path: build-vita/compile.log
+          path: |
+            build-vita/compile.log
+            build-vita/elf-segments.txt
           if-no-files-found: ignore
   verify-packages:
     needs: build

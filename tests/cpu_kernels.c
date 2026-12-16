@@ -14,5 +14,11 @@ int main(void){
     float mat[9]={1,0,0,0,1,0,0,0,1},tr[3]={2,4,6},out[3]={0},nn[3]={0};
     fut_skin_weight(p,n,mat,mat,tr,.5f,out,nn);
     assert(out[0]==1.5f&&out[1]==3&&out[2]==4.5f&&nn[1]==.5f);
+    struct weight {uint16_t index;float value;} weights[2]={{0,.5f},{1,.25f}};
+    float points[6]={1,2,3,4,8,12},normals[6]={0,1,0,1,0,0},positions[6]={0},ns[6]={0};
+    fut_skin_bone(points,normals,2,weights,2,sizeof(weights[0]),offsetof(struct weight,value),mat,mat,tr,(uint8_t*)positions,(uint8_t*)ns,12);
+    assert(positions[0]==1.5f&&positions[1]==3&&positions[2]==4.5f);
+    assert(positions[3]==1.5f&&positions[4]==3&&positions[5]==4.5f);
+    assert(ns[1]==.5f&&ns[3]==.25f);
     return 0;
 }

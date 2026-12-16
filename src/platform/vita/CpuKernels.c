@@ -42,3 +42,42 @@ void fut_skin_weight(const float* p,const float* n,const float* s,const float* r
         if(n&&nd)nd[i]+=((r[i*3+1]*n[1]+r[i*3+2]*n[2])+r[i*3]*n[0])*w;}
 #endif
 }
+
+/* A whole bone per dispatch. NEON matrix columns are loaded once; original
+ * bone/weight order is preserved, no extra allocation or shared writes. */
+void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const void* weights,unsigned nweights,
+    unsigned weight_stride,unsigned weight_offset,const float* s,const float* r,const float* t,
+    uint8_t* pos,uint8_t* nrm,unsigned stride){
+    const uint8_t* wp=(const uint8_t*)weights;
+    const uint8_t* pp=(const uint8_t*)vertices;
+    const uint8_t* np=(const uint8_t*)normals;
+    const int with_normals=np&&nrm;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const float aa[4]={s[0],s[3],s[6],0},bb[4]={s[1],s[4],s[7],0},cc[4]={s[2],s[5],s[8],0},tt[4]={t[0],t[1],t[2],0};
+    const float ra[4]={r[0],r[3],r[6],0},rb[4]={r[1],r[4],r[7],0},rc[4]={r[2],r[5],r[8],0};
+    const float32x4_t a=vld1q_f32(aa),b=vld1q_f32(bb),c=vld1q_f32(cc),tr=vld1q_f32(tt);
+    const float32x4_t na=vld1q_f32(ra),nb=vld1q_f32(rb),nc=vld1q_f32(rc);
+#endif
+    for(unsigned i=0;i<nweights;++i,wp+=weight_stride){
+        uint16_t index;float weight;memcpy(&index,wp,2);if(index>=count)continue;
+        memcpy(&weight,wp+weight_offset,4);
+        float p[3]={0},n[3]={0};
+        if(pp)memcpy(p,pp+(size_t)index*12,12);
+        if(with_normals)memcpy(n,np+(size_t)index*12,12);
+        float* dst=(float*)(pos+(size_t)index*stride);
+        float* nd=with_normals?(float*)(nrm+(size_t)index*stride):0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        float32x4_t x=vaddq_f32(vmulq_n_f32(a,p[0]),vmulq_n_f32(b,p[1]));
+        x=vaddq_f32(vaddq_f32(x,vmulq_n_f32(c,p[2])),tr);
+        x=vmulq_n_f32(x,weight);
+        dst[0]+=vgetq_lane_f32(x,0);dst[1]+=vgetq_lane_f32(x,1);dst[2]+=vgetq_lane_f32(x,2);
+        if(with_normals){
+            float32x4_t y=vaddq_f32(vmulq_n_f32(nb,n[1]),vmulq_n_f32(nc,n[2]));
+            y=vmulq_n_f32(vaddq_f32(y,vmulq_n_f32(na,n[0])),weight);
+            nd[0]+=vgetq_lane_f32(y,0);nd[1]+=vgetq_lane_f32(y,1);nd[2]+=vgetq_lane_f32(y,2);
+        }
+#else
+        fut_skin_weight(p,with_normals?n:0,s,r,t,weight,dst,nd);
+#endif
+    }
+}

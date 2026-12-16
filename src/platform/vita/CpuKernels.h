@@ -1,6 +1,7 @@
 #ifndef FUT_CPU_KERNELS_H
 #define FUT_CPU_KERNELS_H
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -10,6 +11,9 @@ void fut_pack_xyz(const uint8_t* src, unsigned stride, unsigned begin, unsigned 
     float* xyz, float* normals, float* rgba, float* st0, float* st1, const float* lut);
 void fut_skin_weight(const float* p, const float* n, const float* scaled, const float* rotation,
     const float* translation, float weight, float* dst, float* normaldst);
+void fut_skin_bone(const void* vertices,const void* normals,unsigned count,const void* weights,unsigned nweights,
+    unsigned weight_stride,unsigned weight_offset,const float* scaled,const float* rotation,const float* translation,
+    uint8_t* pos,uint8_t* nrm,unsigned stride);
 #ifdef __cplusplus
 }
 #endif

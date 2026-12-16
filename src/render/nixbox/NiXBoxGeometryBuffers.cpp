@@ -485,21 +485,24 @@ void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, co
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 3; ++c) Ms[r][c] = M[r][c] * t.scale;
         const u32 n = std::min<u32>(bone.vertexCount, u32(bone.weights.size()));
+#ifdef FUT_VITA
+        if(fast){
+            static_assert(sizeof(ni::NiPoint3)==12);
+            static_assert(offsetof(ni::NiSkinData::Weight,vertex)==0);
+            const float tr[3]={t.translate.x,t.translate.y,t.translate.z};
+            fut_skin_bone(vertices,withNormals?normals:nullptr,count,bone.weights.data(),n,
+                sizeof(ni::NiSkinData::Weight),offsetof(ni::NiSkinData::Weight,weight),
+                &Ms[0][0],&M[0][0],tr,pos,withNormals?nrm:nullptr,stride);
+            continue;
+        }
+#endif
         for (u32 k = 0; k < n; ++k) {
             const u32 vi = bone.weights[k].vertex;
             const double w = bone.weights[k].weight;
             if (vi >= count) continue;                // (the original writes past the buffer)
             const ni::NiPoint3 P = vertices ? vertices[vi] : ni::NiPoint3{};
             f32* d = at(pos, vi);
-#ifdef FUT_VITA
-            if(fast){
-                const float p[3]={P.x,P.y,P.z};
-                const float n[3]={withNormals?normals[vi].x:0,withNormals?normals[vi].y:0,withNormals?normals[vi].z:0};
-                const float tr[3]={t.translate.x,t.translate.y,t.translate.z};
-                fut_skin_weight(p,withNormals?n:nullptr,&Ms[0][0],&M[0][0],tr,float(w),d,withNormals?at(nrm,vi):nullptr);
-                continue;
-            }
-#endif
+
             if (withNormals) {
                 const double px = P.x, py = P.y, pz = P.z;
                 const double x = ((Ms[0][0] * px + Ms[0][1] * py) + Ms[0][2] * pz) + t.translate.x;

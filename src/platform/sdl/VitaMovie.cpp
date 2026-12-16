@@ -194,8 +194,7 @@ void MoviePlayer::Pump() {
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, p.ids[p.index]);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-    const float ratio = float(width) * 544 / (float(height) * 960);
-    const float x = std::min(1.f, ratio), y = std::min(1.f, 1.f / ratio);
+    const float x=1.f,y=1.f; // intentional full-display stretch
     glBegin(GL_TRIANGLE_STRIP);
     glTexCoord2f(0, 0); glVertex3f(-x,  y, 0);
     glTexCoord2f(1, 0); glVertex3f( x,  y, 0);

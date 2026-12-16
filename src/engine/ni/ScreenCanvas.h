@@ -24,6 +24,7 @@ enum class ScreenAnchor : u8 {
     None,                                             // a fraction (or pixel) of the real canvas: fades, full layers
     Left,                                             // keeps its distance from the left edge
     Right,                                            // keeps its distance from the right edge
+    Stretch,                                          // stretch a full-screen 640x480 picture, preserving texel coordinates
     Centre,                                           // stays centred (the 4:3 pictures: movies, loading screens)
 };
 

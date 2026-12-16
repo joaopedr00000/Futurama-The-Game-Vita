@@ -572,13 +572,15 @@ void NiXBoxRenderer::BuildScreenTexture(ni::NiScreenTexture& t, NiVBChip*& chipO
     const s32 W = s32(current_->width), H = s32(current_->height);   // (+0x58)+0 / +4
     for (u16 r = 0; r < rects; ++r) {
         ni::NiScreenTexture::Rect q = t.rects[r];
+        const bool stretch=ni::ScreenCanvas::Wide() && t.anchor==ni::ScreenAnchor::Stretch;
         if (ni::ScreenCanvas::Wide() && t.anchor != ni::ScreenAnchor::None) {
             // (port: the widescreen option) the rect on the 640-wide band: offset to the band, and clipped to the
             // band's right edge as the original's target edge clipped it (the loading tiles' rects are wider than
             // their texels; past 640 the original showed nothing)
             const s32 room = std::max(s32(ni::ScreenCanvas::kWidth43) - s32(q.left), 0);
             if (s32(q.width) > room) q.width = u16(room);   // (a zero width: a quad of no area)
-            q.left = s16(q.left + ni::ScreenCanvas::BandLeft(t.anchor));
+            if(!stretch) q.left = s16(q.left + ni::ScreenCanvas::BandLeft(t.anchor));
+            else q.height=u16(std::min(s32(q.height),std::max(0,s32(ni::ScreenCanvas::kHeight)-s32(q.top))));
         }
         // the position wrapped into the target (16-bit arithmetic)
         u16 x = u16(q.left), y = u16(q.top);
@@ -604,6 +606,7 @@ void NiXBoxRenderer::BuildScreenTexture(ni::NiScreenTexture& t, NiVBChip*& chipO
             const size_t i = size_t(r) * 4 + k;
             const bool right = (k >> 1) != 0, bottom = (k & 1) != 0;
             pos[2 * i] = right ? x1 : F(xL);
+            if(stretch) pos[2*i]=F((double(pos[2*i])+0.5)*double(W)/ni::ScreenCanvas::kWidth43-0.5);
             pos[2 * i + 1] = bottom ? y1 : F(yT);
             col[4 * i] = q.color.r, col[4 * i + 1] = q.color.g, col[4 * i + 2] = q.color.b, col[4 * i + 3] = q.color.a;
             uv[2 * i] = right ? u1 : u0;

@@ -57,6 +57,11 @@ class Pilot {
     u64 lastGroundCheck=0;
     bool groundAhead=true;
     unsigned failedGround=0;
+    u64 segmentSince=0,lastJump=0;
+    float segmentBest=1e30f;
+    unsigned segmentJumps=0;
+    size_t segmentIndex=~size_t(0);
+    std::map<std::string,unsigned> campaignAttempts;
     std::string pendingLevel;
     unsigned deathRetries=0;
     u64 sinceLevel=0,lastReport=0,lastMove=0,lastPlan=0,lastPulse=0,session=0;
@@ -112,7 +117,7 @@ class Pilot {
         std::string selectedKind;
         auto consider=[&](const NiPoint3& q,const std::string& k,float bias,script::VmAddr handle=0,const char* kind="",unsigned action=255){
             std::string lower=k;for(auto& ch:lower)ch=char(std::tolower(static_cast<unsigned char>(ch)));
-            if(lower.find("cam")!=std::string::npos||lower.find("spawn")!=std::string::npos||lower.find("respawn")!=std::string::npos)return;
+            if(!handle&&(lower.find("cam")!=std::string::npos||lower.find("spawn")!=std::string::npos||lower.find("respawn")!=std::string::npos))return;
             bool interactive=handle || lower.find("trigger/")==0 || lower.find("/pickup/")!=std::string::npos;
             const auto tried=attempts.find(k);if(tried!=attempts.end()&&tried->second>=3)return;
             if(!Finite(q)||targets.count(k))return;
@@ -130,6 +135,27 @@ class Pilot {
                 const auto& t=*holder;
                 if(t.state||!t.labPollCount||recent-t.labPollUs>2500000)continue;
                 const auto key="script/"+std::to_string(t.vm);
+                // A polled AND-group defines an actual interaction: enter its
+                // spatial condition before pressing the action specified by the VM.
+                if(t.kind==game::ScriptTrigger::Group && t.vtbl==0x002A24C0u){
+                    const game::ScriptTrigger* volume=nullptr;
+                    const game::ScriptTrigger* button=nullptr;
+                    bool otherReady=true;
+                    for(auto child:t.children){
+                        const auto* ch=l.scriptTriggers->Get(child);
+                        if(!ch){otherReady=false;continue;}
+                        if(ch->kind==game::ScriptTrigger::Button)button=ch;
+                        else if((ch->kind==game::ScriptTrigger::Sphere||ch->kind==game::ScriptTrigger::Box)&&ch->rec0&&ch->rec0->target==l.player)volume=ch;
+                        else if(!ch->state)otherReady=false;
+                    }
+                    if(volume&&button&&otherReady){
+                        auto q=volume->centre;
+                        if(volume->rec1&&volume->rec1->target)q=l.triggers->Position(*volume->rec1);
+                        float drop=8.f;auto from=q;from.y+=2.f;
+                        if(ni::RayCast(from,{0,-1,0},drop,true,3))q.y=from.y-drop;
+                        consider(q,key+"/script_interact",-20000.f,t.vm,"script_button",l.player->actions.Binding(button->action));
+                    }
+                }
                 if(t.kind==game::ScriptTrigger::Pickup&&t.name0){
                     const char* label=static_cast<const char*>(mem::FromVmAddr(t.name0));
                     if(!label)continue;
@@ -183,6 +209,7 @@ class Pilot {
         objectiveHandle=selectedHandle;goalAction=selectedAction;
         objectiveKind=!selectedKind.empty()?selectedKind:key.rfind("trigger/",0)==0?"interact":key.find("/pickup/")!=std::string::npos?"collect":"navigate";
         std::fprintf(stderr,"[lab][strategy] kind=%s script_handle=0x%X actual_poll=%d\n",objectiveKind.c_str(),unsigned(objectiveHandle),int(objectiveHandle!=0));
+        segmentIndex=~size_t(0); groundAhead=true; failedGround=0;
         if(!Plan(l,p,goal))route.push_back(goal);
         std::fprintf(stderr,"[lab][goal] level=%s stage=%s goal=%s xyz=%.3f,%.3f,%.3f\n",level.c_str(),stage.c_str(),goalName.c_str(),goal.x,goal.y,goal.z);
         return true;
@@ -220,7 +247,14 @@ public:
         if(halted)return physical;
         input::GamepadState pad{};
         const u64 now=Now();const bool pulse=now-lastPulse>=400000;
-        auto press=[&](unsigned button){if(pulse){pad.analog[button]=255;lastPulse=now;}};
+        auto press=[&](unsigned button){if(pulse&&button<pad.analog.size()){pad.analog[button]=255;lastPulse=now;}};
+        auto pressBinding=[&](unsigned b){
+            if(!pulse||b>=16)return;
+            constexpr unsigned digital[]={4,8,1,2,0,0,0,0,0,0,16,32,64,128,0,0};
+            constexpr unsigned analog[]={99,99,99,99,2,1,3,0,6,7,99,99,99,99,5,4};
+            if(digital[b])pad.buttons|=digital[b];else if(analog[b]<8)pad.analog[analog[b]]=255;
+            lastPulse=now;
+        };
         const auto* loaded=app.ingame?app.ingame->Level():nullptr;
         const auto* l=loaded?loaded->level.get():nullptr;
         const bool ready=loaded&&loaded->session&&loaded->session->IsReady();
@@ -228,7 +262,7 @@ public:
         const std::string ctxName=current?current->name:"none";
         if(contextName!=ctxName){contextName=ctxName;contextSince=now;deathScheduled=false;}
         if(l && l->name!=level){
-            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
+            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;sinceLevel=lastMove=now;havePos=false;retries=0;
             std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
         }
         if(l&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
@@ -255,7 +289,7 @@ public:
         }else if(playing&&l&&l->player&&Finite(pos)){
             auto& player=*l->player;
             std::string stageName=l->currentStage?l->currentStage->name:"-";
-            if(stageName!=stage){stage=stageName;route.clear();goalName.clear();lastMove=now;
+            if(stageName!=stage){stage=stageName;route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;lastMove=now;
                 std::fprintf(stderr,"[lab][stage] level=%s stage=%s\n",level.c_str(),stage.c_str());
                 for(auto& st:l->stages)if(st&&st->IsLoaded())std::fprintf(stderr,"[lab][stage assets] %s waypoints=%u instances=%u ladders=%u\n",st->name.c_str(),unsigned(st->waypoints.size()),unsigned(st->instances.size()),unsigned(st->ladders.size()));
             }
@@ -278,7 +312,8 @@ public:
                         // Do not treat reaching a scripted object as completing its objective.
                         if(now-interactionSince<4500000){
                             unsigned phase=unsigned((now-interactionSince)/750000)%3;
-                            if(objectiveKind=="attack"){press(phase%2?0:2);action="script_attack";}
+                            if(objectiveKind=="script_button"){pressBinding(goalAction);action="script_exact_button";}
+                            else if(objectiveKind=="attack"){pressBinding(player.actions.Binding(phase%2?31:32));action="script_attack";}
                             else if(objectiveKind=="collect"||objectiveKind=="volume"){action="await_script_condition";}
                             else {press(phase==0?3:phase==1?2:0);action=phase==0?"interact_Y":"attack_object";}
                         }else{
@@ -300,7 +335,10 @@ public:
                 if(interactionSince && !goalName.empty()){
                     // Stay close while sending a real interaction/attack pulse.
                 }else if(!route.empty()&&l->camera&&l->camera->sceneCamera){
-                    while(cursor+1<route.size()&&Dist(pos,route[cursor])<1.8f)++cursor;
+                    while(cursor+1<route.size()&&Dist(pos,route[cursor])<1.25f)++cursor;
+                    if(segmentIndex!=cursor){segmentIndex=cursor;segmentSince=now;segmentBest=1e30f;segmentJumps=0;groundAhead=true;}
+                    const float segmentDistance=Dist(pos,route[cursor]);
+                    if(segmentDistance+0.25f<segmentBest){segmentBest=segmentDistance;segmentSince=now;}
                     const auto& q=route[cursor];float dx=q.x-pos.x,dz=q.z-pos.z;
                     float length=std::sqrt(dx*dx+dz*dz);
                     if(length>0.01f){
@@ -308,9 +346,20 @@ public:
                         const auto& C=l->camera->sceneCamera->local.rotate;
                         NiPoint3 A=ni::MulVector(C,NiPoint3{1,0,0}),B=ni::MulVector(C,NiPoint3{0,0,1});
                         A.y=B.y=0;ni::Unitize(A);ni::Unitize(B);
-                        float sy=dx*A.x+dz*A.z,sx=dx*B.x+dz*B.z;
-                        pad.thumbLX=s16(std::clamp(sx,-1.f,1.f)*32767);
-                        pad.thumbLY=s16(std::clamp(sy,-1.f,1.f)*32767);
+                        // Invert the actual Steer() basis (not a transpose:
+                        // projected camera axes are not always orthogonal).
+                        const float det=A.x*B.z-A.z*B.x;
+                        float sx=0,sy=0;
+                        if(std::fabs(det)>0.05f){
+                            sy=(dx*B.z-dz*B.x)/det;
+                            sx=(A.x*dz-A.z*dx)/det;
+                        }
+                        const float norm=std::max(1.f,std::sqrt(sx*sx+sy*sy));
+                        const float speed=std::clamp(length/4.f,0.35f,0.85f);
+                        pad.thumbLX=s16(std::clamp(sx/norm*speed,-1.f,1.f)*32767);
+                        pad.thumbLY=s16(std::clamp(sy/norm*speed,-1.f,1.f)*32767);
+                        if(player.firstPerson){pad.thumbLX=pad.thumbLY=0;pressBinding(player.actions.Binding(0x19));}
+                        if(player.OnLadder()){pad.thumbLX=0;pad.thumbLY=q.y>=pos.y?24000:-24000;}
                         // Check ahead at bounded frequency; do not blindly run off ledges.
                         if(now-lastGroundCheck>300000 && player.OnGround()){
                             lastGroundCheck=now;float down=4.0f;
@@ -319,14 +368,18 @@ public:
                         }
                         if(!groundAhead && player.OnGround() && q.y<pos.y+0.6f){
                             pad.thumbLX=0;pad.thumbLY=0;
-                            if(++failedGround>12){goalProgress=0;failedGround=0;groundAhead=true;}
+                            if(++failedGround>12){segmentSince=0;failedGround=0;}
                         }else failedGround=0;
                     }
                     action="navigate";
                     // Xbox action 0x18 is B in this engine, not A.
-                    if(player.OnGround()&&groundAhead&&(q.y-pos.y>0.6f||now-goalProgress>1800000)){press(1);action="jump_recovery";}
+                    if(player.OnGround()&&groundAhead&&!player.OnLadder()&&!player.OnLedge()&&q.y-pos.y>0.6f&&length<4.f&&length>0.35f&&segmentJumps<1&&now-lastJump>1500000&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
                     else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
-                    else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<4.f){press(3);action="test_interaction_Y";}
+                    else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<2.f){press(3);action="near_interaction_Y";}
+                    if(now-segmentSince>5000000){
+                        std::fprintf(stderr,"[lab][segment blocked] goal=%s cursor=%u distance=%.2f jumps=%u\n",goalName.c_str(),unsigned(cursor),segmentDistance,segmentJumps);
+                        ++attempts[goalName];goalName.clear();route.clear();objectiveHandle=0;interactionSince=0;pad={};action="replan_segment";
+                    }
                 }else {action="no_route";}
             }else action="script_control";
             if((!havePos||goalName.empty())&&now-lastMove>45000000 && !app.LevelName()[0])Advance(app,"no_movement");

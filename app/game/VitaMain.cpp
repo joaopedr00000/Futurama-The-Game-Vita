@@ -54,8 +54,9 @@ void WaitUntil(u64 deadline) {
         const u64 now = NowUs();
         if (now >= deadline) return;
         const u64 left = deadline - now;
-        // Sleep instead of spending a full core on a spin loop.
-        sceKernelDelayThread(static_cast<unsigned int>(left > 2000 ? left - 500 : left));
+        // Sleep most of the interval; only the final <=1.5 ms is a precise wait.
+        // Slow frames never spin, and simulation time is unchanged.
+        if(left>1500)sceKernelDelayThread(static_cast<unsigned int>(left-1500));
     }
 }
 void LogMemory(const char* phase) {
@@ -185,9 +186,9 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     SceIoStat labFlag{};
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
-    std::freopen(labMode?"ux0:data/futurama/lab_boot_0019.log":"ux0:data/futurama/boot.log","w",stderr);
+    std::freopen(labMode?"ux0:data/futurama/lab_boot_0020.log":"ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.19; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.20; target 30 FPS; newlib heap 224 MiB\n");
     vita_lab::KeepAwake awake(labMode);
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
@@ -270,9 +271,9 @@ int main() try {
     std::vector<s32> dropped;
     LogMemory("App::Init");
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
-    unsigned frames = 0, misses = 0, steps = 0, remainder = 0;
-    FILE* perf=std::fopen("ux0:data/futurama/perf_0019.csv","w");
-    if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame\n");std::fflush(perf);}
+    unsigned frames = 0, misses = 0, misses33=0, steps = 0, remainder = 0;
+    FILE* perf=std::fopen("ux0:data/futurama/perf_0020.csv","w");
+    if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms\n");std::fflush(perf);}
     u32 lastDraws = device.draws();
     vita_cpu::Main();
     Stage("game frame loop");
@@ -280,14 +281,14 @@ int main() try {
     LogMainThread();
     for(s32 f=0;;++f) {
         const u64 start = NowUs();
+        vita_diag::Begin(unsigned(f));
         const bool playing=app.Current()==app.ingame && app.ingame->Level() && app.ingame->Level()->session &&
             app.ingame->Level()->session->IsReady() && !(app.pause && app.pause->shown) &&
             !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
         text::SetVitaPromptGameplay(playing);
         pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
-        if(pilot){awake.Fallback();pad=pilot->Drive(app,playing,pad);}
+        if(pilot){VD_SCOPE(Pilot);awake.Fallback();pad=pilot->Drive(app,playing,pad);}
         const auto* previous = app.Current();
-        vita_diag::Begin(unsigned(f));
         { VD_SCOPE(Frame); if(!app.Frame()) break; }
         if(f==0 || previous!=app.Current()) LogProgress(app);
         if(f==0) std::fprintf(stderr,"First game frame completed\n");
@@ -299,6 +300,7 @@ int main() try {
         vita_diag::Slow(work);
         worst=std::max(worst,work); sum+=work; ++frames; steps+=app.lastSteps;
         if(work>40000) ++misses;
+        if(work>33333)++misses33;
         // Fractional carry avoids 1/3 us drift. Never render catch-up bursts after slow frames.
         next += kFrameUs;
         remainder += 1000000 % 30;
@@ -315,7 +317,11 @@ int main() try {
             LogProgress(app);
             std::fprintf(stderr, "[GPU-bound][submission count, GPU time unknown] draws/frame=%.1f\n",
                 double(device.draws()-lastDraws)/frames);
-            if(perf){std::fprintf(perf,"00.19,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps,double(device.draws()-lastDraws)/frames);std::fflush(perf);}
+            if(perf){
+                const auto per=[&](vita_diag::Phase p){return double(vita_diag::stats[p].total)/frames/1000.;};
+                const auto sample=[&](vita_diag::Phase p){return vita_diag::sampledFrames?double(vita_diag::stats[p].total)/vita_diag::sampledFrames/1000.:0.;};
+                std::fprintf(perf,"00.20,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit));std::fflush(perf);
+            }
             lastDraws=device.draws();
             LogCores();
             LogMainThread();
@@ -323,7 +329,7 @@ int main() try {
             LogGraphicsMemory();
             LogMemory("runtime");
             vita_diag::Report(frames);
-            report=now; worst=sum=audioWorst=0; frames=misses=steps=0;
+            report=now; worst=sum=audioWorst=0; frames=misses=misses33=steps=0;
         }
     }
     if(perf)std::fclose(perf);

@@ -3,6 +3,7 @@
 #include "render/nixbox/NiXBoxGeometryBuffers.h"
 #ifdef FUT_VITA
 #include "platform/vita/CpuKernels.h"
+#include "platform/vita/Diagnostics.h"
 #include <psp2/io/stat.h>
 #endif
 
@@ -462,6 +463,9 @@ xd3d::Resource* CreateIndexBuffer(xd3d::XD3DDevice& d3d, const u16* indices, u32
 // ---- skinning ---------------------------------------------------------------------------------------------------
 void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, const ni::NiPoint3* normals, u32 count,
                 u8* pos, u8* nrm, u32 stride) {      // orig: 0x0014F7A0
+#ifdef FUT_VITA
+    VD_SCOPE(Skin);
+#endif
     const ni::NiSkinData* sd = skin.skinData.Get();
     if (!sd || !skin.rootParent) return;
     // world -> skin: the skin data's root-parent-to-skin after the inverse of the root parent's world transform

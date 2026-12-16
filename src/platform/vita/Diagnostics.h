@@ -9,11 +9,11 @@
 #include <cstdint>
 #include <algorithm>
 namespace fut::vita_diag {
-enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Count };
-inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc"};
+enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, Count };
+inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot"};
 struct Stat { uint64_t total=0,max=0; unsigned count=0; };
 inline Stat stats[Count]{}, frameStats[Count]{};
-inline unsigned frame=0, errors=0, skipped=0, uploads=0, hits=0, files=0, misses=0;
+inline unsigned frame=0, sampledFrames=0, errors=0, skipped=0, uploads=0, hits=0, files=0, misses=0;
 inline uint64_t ioBytes=0, uploadBytes=0;
 inline bool verbose=false;
 inline uint64_t Now(){return sceKernelGetProcessTimeWide();}
@@ -22,7 +22,7 @@ struct Scope {
     explicit Scope(Phase phase):p(phase),start(0),sampled(verbose||(p!=Draw&&p!=Pack&&p!=Submit)||frame%8==0){if(sampled)start=Now();}
     ~Scope(){ if(!sampled)return;const auto us=Now()-start; for(auto* s:{&stats[p],&frameStats[p]}) {s->total+=us;s->max=std::max(s->max,us);++s->count;} }
 };
-inline void Begin(unsigned n){frame=n;for(auto& s:frameStats)s={};}
+inline void Begin(unsigned n){frame=n;if(verbose||frame%8==0)++sampledFrames;for(auto& s:frameStats)s={};}
 inline void Error(const char* kind,const char* name,const char* reason,int code=0){
     ++errors;
     // Avoid a failing draw flooding synchronous storage writes. Full detail opt-in.
@@ -40,7 +40,7 @@ inline void Report(unsigned frames){
     if(!frames)return;
     for(unsigned i=0;i<Count;++i){const auto& s=stats[i];if(s.count)std::fprintf(stderr,"[diag][phase] %s calls=%u total_us=%llu max_us=%llu sampled_per_frame_ms=%.3f inclusive=1\n",names[i],s.count,(unsigned long long)s.total,(unsigned long long)s.max,double(s.total)/frames/1000);}
     std::fprintf(stderr,"[diag][resources] files=%u failures=%u read_bytes=%llu uploads=%u upload_bytes=%llu texture_cache_hits=%u skipped_draws=%u errors=%u suppressed_errors=%u\n",files,misses,(unsigned long long)ioBytes,uploads,(unsigned long long)uploadBytes,hits,skipped,errors,!verbose&&errors>24?errors-24:0);
-    for(auto& s:stats)s={};
+    for(auto& s:stats)s={};sampledFrames=0;
     errors=skipped=uploads=hits=files=misses=0;ioBytes=uploadBytes=0;
 }
 }

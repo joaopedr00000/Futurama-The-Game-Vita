@@ -6,6 +6,7 @@
 
 #include <vitasdk.h>
 #include <vitaGL.h>
+#include "platform/vita/RenderEpoch.h"
 #include <SDL3/SDL.h>
 #include <malloc.h>
 #include <algorithm>
@@ -124,6 +125,7 @@ bool MoviePlayer::AcquireDevice() {
 }
 
 bool MoviePlayer::Open(const char* name) {
+    vita_render::ExternalGL();
     Close();
     const std::string path = std::string("ux0:data/futurama/video/") + name + ".mp4";
     SceIoStat stat{};
@@ -142,6 +144,7 @@ bool MoviePlayer::Open(const char* name) {
 }
 
 void MoviePlayer::Pump() {
+    vita_render::ExternalGL();
     if (finished || !playback_) return;
     auto& p = *playback_;
     if (sceAvPlayerIsActive(p.handle)) {
@@ -204,6 +207,7 @@ void MoviePlayer::Pump() {
 }
 
 void MoviePlayer::Close() {
+    vita_render::ExternalGL();
     finished = true;
     playback_.reset();
 }

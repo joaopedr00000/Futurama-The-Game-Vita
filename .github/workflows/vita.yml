@@ -18,14 +18,38 @@ jobs:
           ./cpu-kernels
   build:
     runs-on: ubuntu-latest
-    container: vitasdk/vitasdk:2026.08
+    env:
+      VITASDK: /home/runner/vitasdk
+      VITASDK_CHANNEL: '2026.08'
     steps:
       - uses: actions/checkout@v4
+      - name: Restore native VitaSDK cache
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/vitasdk
+          key: vitasdk-ubuntu-x64-2026.08-vdpm-0.1.6-native-v1
+      - name: Install VitaSDK directly (no Docker Hub)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$VITASDK/bin:$PATH"
+          echo "$VITASDK/bin" >> "$GITHUB_PATH"
+          if ! command -v arm-vita-eabi-gcc >/dev/null || ! command -v vdpm >/dev/null; then
+            # Official versioned bootstrap; verifies SDK archive and signed channel.
+            curl --fail --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/bootstrap-vitasdk.sh" https://github.com/vitasdk/vdpm/releases/download/v0.1.6/bootstrap-vitasdk.sh
+            bash "$RUNNER_TEMP/bootstrap-vitasdk.sh" --install-dir "$VITASDK"
+          fi
+          vdpm status
+          arm-vita-eabi-gcc --version
+          test -f "$VITASDK/share/vita.toolchain.cmake"
       - name: Install native libraries
         shell: bash
         run: |
-          set -eux
-          vdpm install sdl3 vitaGL vitaShaRK
+          set -euxo pipefail
+          if [[ "${{ steps.sdk-cache.outputs.cache-hit }}" != true ]]; then
+            vdpm install sdl3 vitaGL vitaShaRK mathneon taihen libjpeg-turbo freetype libpng zlib
+          fi
       - name: Configure ARM Cortex-A9
         run: cmake -S . -B build-vita -DFUT_VITA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
       - name: Compile game and package

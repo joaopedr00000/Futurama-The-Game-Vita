@@ -47,9 +47,10 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          if [[ "${{ steps.sdk-cache.outputs.cache-hit }}" != true ]]; then
-            vdpm install sdl3 vitaGL vitaShaRK libmathneon taihen libjpeg-turbo freetype libpng zlib
-          fi
+          vdpm pacman -- -S --needed --noconfirm sdl3 vitaGL vitaShaRK libmathneon taihen libjpeg-turbo freetype libpng zlib
+          vdpm list
+          test -f "$VITASDK/arm-vita-eabi/lib/libvitaGL.a"
+          test -f "$VITASDK/arm-vita-eabi/lib/libSDL3.a"
       - name: Configure ARM Cortex-A9
         run: cmake -S . -B build-vita -DFUT_VITA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
       - name: Compile game and package

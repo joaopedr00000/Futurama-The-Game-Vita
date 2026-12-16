@@ -272,9 +272,11 @@ int main() try {
     LogMemory("App::Init");
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, misses33=0, steps = 0, remainder = 0;
+    unsigned gameplayFrames=0;
     FILE* perf=std::fopen("ux0:data/futurama/perf_0020.csv","w");
-    if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms\n");std::fflush(perf);}
+    if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms,gameplay_frames,state_hits,state_writes,matrix_hits,matrix_writes,mesh_hits,mesh_misses\n");std::fflush(perf);}
     u32 lastDraws = device.draws();
+    auto lastCounters=device.GetCpuRenderCounters();
     vita_cpu::Main();
     Stage("game frame loop");
     LogCores();
@@ -298,7 +300,7 @@ int main() try {
         if(offline) audioWorst=std::max(audioWorst,end-audioStart);
         const u64 work=end-start;
         vita_diag::Slow(work);
-        worst=std::max(worst,work); sum+=work; ++frames; steps+=app.lastSteps;
+        worst=std::max(worst,work); sum+=work; ++frames; steps+=app.lastSteps;if(playing)++gameplayFrames;
         if(work>40000) ++misses;
         if(work>33333)++misses33;
         // Fractional carry avoids 1/3 us drift. Never render catch-up bursts after slow frames.
@@ -317,19 +319,20 @@ int main() try {
             LogProgress(app);
             std::fprintf(stderr, "[GPU-bound][submission count, GPU time unknown] draws/frame=%.1f\n",
                 double(device.draws()-lastDraws)/frames);
+            const auto counters=device.GetCpuRenderCounters();
             if(perf){
                 const auto per=[&](vita_diag::Phase p){return double(vita_diag::stats[p].total)/frames/1000.;};
                 const auto sample=[&](vita_diag::Phase p){return vita_diag::sampledFrames?double(vita_diag::stats[p].total)/vita_diag::sampledFrames/1000.:0.;};
-                std::fprintf(perf,"00.20,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit));std::fflush(perf);
+                std::fprintf(perf,"00.20,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses);std::fflush(perf);
             }
-            lastDraws=device.draws();
+            lastDraws=device.draws();lastCounters=counters;
             LogCores();
             LogMainThread();
             device.LogResources();
             LogGraphicsMemory();
             LogMemory("runtime");
             vita_diag::Report(frames);
-            report=now; worst=sum=audioWorst=0; frames=misses=misses33=steps=0;
+            report=now; worst=sum=audioWorst=0; frames=misses=misses33=steps=gameplayFrames=0;
         }
     }
     if(perf)std::fclose(perf);

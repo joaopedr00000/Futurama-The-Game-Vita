@@ -51,6 +51,8 @@ public:
     u32 draws() const { return draws_; }
 #ifdef FUT_VITA
     void LogResources() const;
+    struct CpuRenderCounters { u32 stateHits,stateWrites,matrixHits,matrixWrites,meshHits,meshMisses; };
+    CpuRenderCounters GetCpuRenderCounters() const;
 #endif
 
     void Clear(u32 count, const D3DRECT* rects, u32 flags, u32 color, f32 z, u32 stencil) override;

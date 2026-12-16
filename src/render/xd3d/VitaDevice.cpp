@@ -384,7 +384,7 @@ struct D3D11Device::Impl {
         if(!r) return nullptr;
         if(r->parent) r=r->parent;
         const GLuint fbo=r==screen?0:Target(r).fbo;
-        if(boundFbo!=fbo){glBindFramebuffer(GL_FRAMEBUFFER,fbo);boundFbo=fbo;++fboMisses;}else ++fboHits;
+        if(boundFbo!=fbo){glBindFramebuffer(GL_FRAMEBUFFER,fbo);boundFbo=fbo;viewportValid=false;depthValid=false;++fboMisses;}else ++fboHits;
         return r;
     }
     void Sweep() {
@@ -431,6 +431,9 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
         w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
+}
+D3D11Device::CpuRenderCounters D3D11Device::GetCpuRenderCounters() const {
+    return {impl_->stateHits,impl_->stateWrites,impl_->matrixHits,impl_->matrixWrites,impl_->cacheHits,impl_->cacheMisses};
 }
 void D3D11Device::LogResources() const {
     std::fprintf(stderr,"[diag][combiner_cache] cumulative_hits=%u cumulative_misses=%u\n",impl_->combinerHits,impl_->combinerMisses);

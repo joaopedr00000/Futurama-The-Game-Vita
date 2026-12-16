@@ -1,6 +1,7 @@
 // The SDL sound backend; see SdlSoundBackend.h.
 #include "platform/sdl/SdlSoundBackend.h"
 #include "platform/vita/CpuProfile.h"
+#include "platform/vita/Diagnostics.h"
 
 #include "audio/Wav.h"
 #ifdef FUT_VITA
@@ -54,7 +55,12 @@ using AudioMutex = std::mutex;
 #endif
 
 constexpr u32 kFrame = 32;                           // samples per VP / GP frame (48 kHz)
-constexpr u32 kFramesPerChunk = 4;                   // rendered under the lock (2.7 ms of audio)
+// Shorter critical sections reduce game-thread blocking on the Vita audio callback.
+#ifdef FUT_VITA
+constexpr u32 kFramesPerChunk = 2;
+#else
+constexpr u32 kFramesPerChunk = 4;
+#endif                   // rendered under the lock (2.7 ms of audio)
 constexpr u32 kDeviceFrames = 512;                   // the device buffer SDL is asked for (10.7 ms)
 
 // KeQuerySystemTime: FILETIME units (100 ns since 1601) from the system clock.
@@ -395,7 +401,8 @@ void SdlSoundBackend::ListenerOrientation(f32 fx, f32 fy, f32 fz, f32 tx, f32 ty
 
 void SdlSoundBackend::CommitDeferredSettings() {
     Impl& d = *impl_;
-    d.ds.CommitDeferredSettings();
+    { VD_SCOPE(AudioSpatial); d.ds.CommitDeferredSettings(); }
+    VD_SCOPE(AudioPublish);
     for (auto& [b, v] : d.voices)
         if (v.is3D) d.Changed(b);
 }
@@ -403,6 +410,7 @@ void SdlSoundBackend::CommitDeferredSettings() {
 // orig: DirectSoundDoWork, called by the game once per frame after CommitDeferredSettings: the frame's register
 // writes and a new reverb parameter set (the listener commit's conversion) go to the audio thread together.
 void SdlSoundBackend::DoWork() {
+    VD_SCOPE(AudioWork);
     Impl& d = *impl_;
     {
         // The streams (CMcpxStream): the DPC of a voice-notifier interrupt the VP raised since the last DoWork
@@ -590,6 +598,7 @@ void SdlSoundBackend::PauseStream(Buffer b, bool pause) {
 }
 
 u32 SdlSoundBackend::GetStatus(Buffer b) {
+    VD_SCOPE(AudioStatus);
     Impl& d = *impl_;
     auto it = d.voices.find(b);
     if (it == d.voices.end()) return 0;

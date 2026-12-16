@@ -58,16 +58,28 @@ void DirectSound::SetRolloffFactor(f32 f, u32 apply) {
 }
 
 void DirectSound::SetPosition(f32 x, f32 y, f32 z, u32 apply) {
+#ifdef FUT_VITA
+    if (apply == 1 && (listenerSeen_ & 1u) && listener_.position[0]==x && listener_.position[1]==y && listener_.position[2]==z) return;
+    listenerSeen_ |= 1u;
+#endif
     listener_.position[0] = x, listener_.position[1] = y, listener_.position[2] = z;
     ChangedListener(0x1FF, apply);
 }
 
 void DirectSound::SetVelocity(f32 x, f32 y, f32 z, u32 apply) {
+#ifdef FUT_VITA
+    if (apply == 1 && (listenerSeen_ & 2u) && listener_.velocity[0]==x && listener_.velocity[1]==y && listener_.velocity[2]==z) return;
+    listenerSeen_ |= 2u;
+#endif
     listener_.velocity[0] = x, listener_.velocity[1] = y, listener_.velocity[2] = z;
     ChangedListener(0x80, apply);
 }
 
 void DirectSound::SetOrientation(f32 fx, f32 fy, f32 fz, f32 tx, f32 ty, f32 tz, u32 apply) {
+#ifdef FUT_VITA
+    if (apply == 1 && (listenerSeen_ & 4u) && listener_.front[0]==fx && listener_.front[1]==fy && listener_.front[2]==fz && listener_.top[0]==tx && listener_.top[1]==ty && listener_.top[2]==tz) return;
+    listenerSeen_ |= 4u;
+#endif
     listener_.front[0] = fx, listener_.front[1] = fy, listener_.front[2] = fz;
     listener_.top[0] = tx, listener_.top[1] = ty, listener_.top[2] = tz;
     ChangedListener(0x466, apply);
@@ -242,6 +254,9 @@ void DirectSound::Changed3D(Voice& v, u32 bits, u32 apply) {
 void DirectSound::SetBufferPosition(u32 id, f32 x, f32 y, f32 z, u32 apply) {
     Voice* v = Find(id);
     if (!v || !v->is3D) return;
+#ifdef FUT_VITA
+    if (apply == 1 && v->p3d.position[0]==x && v->p3d.position[1]==y && v->p3d.position[2]==z) return;
+#endif
     v->p3d.position[0] = x, v->p3d.position[1] = y, v->p3d.position[2] = z;
     Changed3D(*v, 0x1FF, apply);
 }
@@ -249,6 +264,9 @@ void DirectSound::SetBufferPosition(u32 id, f32 x, f32 y, f32 z, u32 apply) {
 void DirectSound::SetBufferVelocity(u32 id, f32 x, f32 y, f32 z, u32 apply) {
     Voice* v = Find(id);
     if (!v || !v->is3D) return;
+#ifdef FUT_VITA
+    if (apply == 1 && v->p3d.velocity[0]==x && v->p3d.velocity[1]==y && v->p3d.velocity[2]==z) return;
+#endif
     v->p3d.velocity[0] = x, v->p3d.velocity[1] = y, v->p3d.velocity[2] = z;
     Changed3D(*v, 0x80, apply);
 }

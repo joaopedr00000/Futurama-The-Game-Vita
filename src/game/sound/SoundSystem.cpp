@@ -1,6 +1,7 @@
 // The game's sound layer; see SoundSystem.h. Floating point follows the original instruction by instruction
 // (NiMath.h): x87 values are `double`, F() marks every store to a float, _ftol truncates toward zero.
 #include "game/sound/SoundSystem.h"
+#include "platform/vita/Diagnostics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -621,6 +622,7 @@ void SoundSystem::Update(const ni::NiPoint3* cameraPos, const ni::NiMatrix3* cam
     backend->ListenerPosition(pos.x, pos.y, pos.z, 1);
     backend->ListenerVelocity(0, 0, 0, 1);
     backend->ListenerOrientation(f0, f1, f2, top[0], top[1], top[2], 1);
+    { VD_SCOPE(AudioVoices);
     for (const auto& s : samples) {                   // orig: 0x000C9680 -> sample update 0x000C95F0
         for (size_t i = 0; i < s->voices.size();) {
             Voice* v = s->voices[i];
@@ -631,6 +633,7 @@ void SoundSystem::Update(const ni::NiPoint3* cameraPos, const ni::NiMatrix3* cam
                 ++i;
             }
         }
+    }
     }
     backend->CommitDeferredSettings();
     backend->DoWork();

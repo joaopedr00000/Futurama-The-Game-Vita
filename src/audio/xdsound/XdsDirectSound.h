@@ -136,6 +136,9 @@ private:
     ListenerFrame frame_;
     I3DL2Listener i3dl2_;
     u32 listenerDirty_ = 0;
+#ifdef FUT_VITA
+    u32 listenerSeen_ = 0;
+#endif
     std::array<u32, 137> reverb_{};
     std::array<u32, 70> reverbState_{};
     bool haveReverbState_ = false;

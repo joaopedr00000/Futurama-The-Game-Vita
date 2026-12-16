@@ -69,6 +69,12 @@ std::array<u32, 16> VpBridge::HrirWords(const xds::VoiceRegisters& x, const xds:
 void VpBridge::WriteParameters(Voice& v, const xds::VoiceRegisters& x, bool all) {
     VoiceRegs r = Encode(x, v.is3D, v.fmtBits);
     r.misc |= v.miscBits;
+#ifdef FUT_VITA
+    const bool changed = all || r.vbin != v.last.vbin || r.fmt != v.last.fmt ||
+        r.vol[0] != v.last.vol[0] || r.vol[1] != v.last.vol[1] || r.vol[2] != v.last.vol[2] ||
+        r.pitch != v.last.pitch || r.misc != v.last.misc || r.fcb != v.last.fcb;
+    if (changed) {
+#endif
     W(pio::kSetCurrentVoice, v.hw);
     W(pio::kVoiceLock, 1);
     if (all || r.vbin != v.last.vbin) W(pio::kVbin, r.vbin);
@@ -79,6 +85,9 @@ void VpBridge::WriteParameters(Voice& v, const xds::VoiceRegisters& x, bool all)
     if (all || r.misc != v.last.misc) W(pio::kMisc, r.misc);
     if (all || r.fcb != v.last.fcb) W(pio::kFcb, r.fcb);
     W(pio::kVoiceLock, 0);
+#ifdef FUT_VITA
+    }
+#endif
     if (v.is3D) {
         const auto words = HrirWords(x, tables_);
         if (!v.hrirValid || words != v.hrir) {       // double-buffered entry, then the voice's handle

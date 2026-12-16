@@ -134,7 +134,7 @@ Have fun!
 
 ## PS Vita — experimental native port
 
-**Current development build: 00.27 (December 16, 2026). Latest measured gameplay: 00.25.** The game boots and reaches active gameplay on real PS Vita hardware, but performance and visual fidelity are not yet ready for a stable release.
+**Current development build: 00.28 (December 16, 2026). Latest measured gameplay: 00.27.** The game boots and reaches active gameplay on real PS Vita hardware, but performance and visual fidelity are not yet ready for a stable release.
 
 The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex-A9, using VitaSDK, vitaGL/sceGxm and SDL3. There is no Xbox CPU emulator or virtual machine. The upstream desktop port's frame-perfect validation does **not** apply to the Vita backend.
 
@@ -154,7 +154,7 @@ The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex
 - Rendering is the largest measured phase in the latest sample. These are CPU-side wall-clock timings, including possible GPU waits, not GPU utilization counters.
 - Results are from gameplay-only windows in the supplied hardware CSVs. Aggregate FPS is total frames divided by elapsed window time; phase means are frame-weighted. Routes and scene complexity were not controlled, so these are not matched A/B benchmarks.
 - Build 00.19 also recorded 16.77 FPS over a mixed lab session; a 28.82 FPS final segment could not be confirmed as active gameplay. Neither value establishes sustained gameplay at 30 FPS.
-- 00.25 lab hardware sample: 1,765 frames in gameplay-only windows, 10.29 FPS, 60.07 ms render, 17.80 ms audio service and 1.33 ms pilot mean. Build 00.27 introduces a shared multicore engine pool for geometry, skinning, draw packing and positional audio; no new hardware FPS measurement yet.
+- 00.25 lab hardware sample: 1,765 frames in gameplay-only windows, 10.29 FPS, 60.07 ms render, 17.80 ms audio service and 1.33 ms pilot mean. 00.27 device benchmark: 10,000 gameplay-only frames, **11.90 FPS**, 49.37 ms render, 15.19 ms audio, 12.94 ms update. Compared with 00.25: +15.7% aggregate FPS across unmatched routes. Workers processed 51.75 million draw vertices and 547,048 audio voice jobs/items; average pool join wait 0.30 ms/frame. Internal geometry and skin dispatch thresholds were not reached. 00.28 caches only ordinary draw constants and combines audio service lock acquisitions; hardware result pending.
 
 ### Current implementation and known limitations
 
@@ -180,8 +180,8 @@ The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex
 
 ### Diagnostics and automated testing
 
-- Game logs: `ux0:data/futurama/boot_0027.log` and `perf_0027.csv`.
-- Lab logs: `lab_boot_0027.log`, `lab_trace_0027.csv`, `lab_decisions_0027.log`, `lab_pickups_0027.log` and `perf_0027.csv` in the same directory.
+- Game logs: `ux0:data/futurama/boot_0028.log` and `perf_0028.csv`.
+- Lab logs: `lab_boot_0028.log`, `lab_trace_0028.csv`, `lab_decisions_0028.log`, `lab_pickups_0028.log` and `perf_0028.csv` in the same directory.
 - Old recognized diagnostic files are removed automatically at startup. Create an empty `keep_logs` file to retain older versions; copy current-session logs before restarting because same-version files are overwritten.
 - The separate lab VPK defaults to campaign mode without forced level skips. The optional `lab_survey` marker enables coverage-oriented testing. Neither mode certifies a completed campaign.
 - Report issues with the build version, gameplay location, FPS CSV, boot log and screenshots of visual defects.

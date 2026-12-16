@@ -9,8 +9,8 @@
 #include <cstdint>
 #include <algorithm>
 namespace fut::vita_diag {
-enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, InputService, AudioService, SaveService, AudioVoices, AudioSpatial, AudioPublish, AudioWork, AudioStatus, Count };
-inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot","input_service","audio_service","save_service","audio_voices","audio_spatial","audio_publish","audio_work","audio_status"};
+enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, InputService, AudioService, SaveService, AudioVoices, AudioSpatial, AudioPublish, AudioWork, AudioStatus, AudioWorkWait, AudioWorkHeld, Count };
+inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot","input_service","audio_service","save_service","audio_voices","audio_spatial","audio_publish","audio_work","audio_status","audio_work_wait","audio_work_held"};
 struct Stat { uint64_t total=0,max=0; unsigned count=0; };
 inline Stat stats[Count]{}, frameStats[Count]{};
 inline unsigned frame=0, sampledFrames=0, errors=0, skipped=0, uploads=0, hits=0, files=0, misses=0;

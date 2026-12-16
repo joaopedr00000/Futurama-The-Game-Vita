@@ -412,6 +412,20 @@ void SdlSoundBackend::CommitDeferredSettings() {
 void SdlSoundBackend::DoWork() {
     VD_SCOPE(AudioWork);
     Impl& d = *impl_;
+#ifdef FUT_VITA
+    // One acquisition instead of two per simulation tick. Keep stream callbacks
+    // and FIFO publication ordered, and measure contention separately from work.
+    std::unique_lock<AudioMutex> guard(d.lock,std::defer_lock);
+    { VD_SCOPE(AudioWorkWait); guard.lock(); }
+    { VD_SCOPE(AudioWorkHeld);
+      if (d.vpModel.TakeInterrupt())
+          for (auto& [b,v]:d.voices) if(v.mcpx)v.mcpx->Service();
+      for(auto& [b,v]:d.voices) if(v.mcpx)v.mcpx->DoWork();
+      if(d.opt.stepStatus)
+          for(auto& [b,v]:d.voices)if(v.stepPlaying&&!v.stepPaused)v.stepCursor+=double(v.stepHz)/60.0;
+      d.published.Splice(d.gameFifo);
+    }
+#else
     {
         // The streams (CMcpxStream): the DPC of a voice-notifier interrupt the VP raised since the last DoWork
         // (0x0024AEB6 -> 0x0024A834: each started voice's vf14 refills its SSLs; L: on the console the DPC runs when
@@ -443,6 +457,7 @@ void SdlSoundBackend::DoWork() {
         d.reverbGame.reset();
     }
 #endif
+#endif // FUT_VITA one-lock DoWork
 }
 
 SdlSoundBackend::Buffer SdlSoundBackend::CreateBuffer(u32 flags, const std::vector<u8>& format) {

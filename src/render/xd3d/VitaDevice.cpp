@@ -229,6 +229,7 @@ struct D3D11Device::Impl {
     bool fullPerf=true;
     std::array<u32,25> rasterKey{};
     bool stateCache=true;
+    bool matrixCache=true;
     unsigned externalSeen=0, stateHits=0,stateWrites=0,matrixHits=0,matrixWrites=0;
     int client[5]={-1,-1,-1,-1,-1};
     const void* pointers[5]={};
@@ -463,10 +464,12 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     vglWaitVblankStart(vsync?GL_TRUE:GL_FALSE);
     impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
     impl_->cacheEnabled=sceIoGetstat("ux0:data/futurama/no_mesh_cache",&flag)<0;
+    impl_->matrixCache=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0 && sceIoGetstat("ux0:data/futurama/legacy_matrices",&flag)<0;
     impl_->stateCache=sceIoGetstat("ux0:data/futurama/experimental_gl_state",&flag)>=0 && sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
     impl_->useVbo=sceIoGetstat("ux0:data/futurama/experimental_vbo",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
     impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/experimental_index_cache",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
     std::fprintf(stderr,"[perf][compat] state_cache=%d retained_vbo=%d index_cache=%d\n",int(impl_->stateCache),int(impl_->useVbo),int(impl_->useIndexCache));
+    std::fprintf(stderr,"[perf][matrix_cache] conservative=%d client_cache=%d\n",int(impl_->matrixCache),int(impl_->stateCache));
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
     const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
     std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=512\n",int(vsync),int(parallel),vita_cpu::packMask);
@@ -697,7 +700,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(primitive==PT_QUADLIST){for(u32 i=0;i+3<count;i+=4)d.indices.insert(d.indices.end(),{at(i),at(i+1),at(i+2),at(i),at(i+2),at(i+3)});}
     else if(list && lo!=baseVertex && !ix){
         d.indices.resize(count);
-        for(u32 i=0;i<count;++i)d.indices[i]=at(i);
+        const u16 shift=u16(lo-baseVertex);
+        for(u32 i=0;i<count;++i)d.indices[i]=u16(list[i]-shift);
     }
     const u16* retainedIndices=ix&&!ix->rebased.empty()?ix->rebased.data():list;
     // Create texture objects before binding the destination (FBO creation changes current target).
@@ -710,8 +714,10 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                                   s32(viewport.Y+viewport.Height)});
     const std::array<s32,4> vk={vp.x1,d.Height(target)-vp.y2,vp.x2-vp.x1,vp.y2-vp.y1};
     const std::array<u32,2> dk={std::bit_cast<u32>(viewport.MinZ),std::bit_cast<u32>(viewport.MaxZ)};
-    if(!d.stateCache||!d.viewportValid||d.viewportKey!=vk){glViewport(vk[0],vk[1],vk[2],vk[3]);d.viewportKey=vk;d.viewportValid=true;++d.stateWrites;}else ++d.stateHits;
-    if(!d.stateCache||!d.depthValid||d.depthKey!=dk){glDepthRangef(viewport.MinZ,viewport.MaxZ);d.depthKey=dk;d.depthValid=true;++d.stateWrites;}else ++d.stateHits;
+    // Keep stencil/projector and offscreen draws on the fully refreshed path.
+    const bool constantCache=d.matrixCache && !projected && !rhw && target==d.screen && !renderState[RS_STENCILENABLE];
+    if(!constantCache||!d.viewportValid||d.viewportKey!=vk){glViewport(vk[0],vk[1],vk[2],vk[3]);d.viewportKey=vk;d.viewportValid=true;++d.stateWrites;}else ++d.stateHits;
+    if(!constantCache||!d.depthValid||d.depthKey!=dk){glDepthRangef(viewport.MinZ,viewport.MaxZ);d.depthKey=dk;d.depthValid=true;++d.stateWrites;}else ++d.stateHits;
     auto* rs=renderState;
     const std::array<u32,25> raster={rs[RS_ZENABLE],rs[RS_ZWRITEENABLE],rs[RS_ZFUNC],u32(rhw),
         rs[RS_SOLIDOFFSETENABLE],rs[RS_POLYGONOFFSETZSLOPESCALE],rs[RS_POLYGONOFFSETZOFFSET],
@@ -736,7 +742,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glColorMask((cw&0x10000)!=0,(cw&0x100)!=0,(cw&1)!=0,(cw&0x1000000)!=0);
     }else ++d.rasterHits;
     const std::array<u32,5> pk={u32(rhw),std::bit_cast<u32>(dx),std::bit_cast<u32>(dy),viewport.Width,viewport.Height};
-    if(!d.stateCache||!d.projectionValid||d.projectionKey!=pk||(!rhw&&std::memcmp(&d.oldProjection,&transforms[TS_PROJECTION],sizeof(D3DMATRIX)))){
+    if(!constantCache||!d.projectionValid||d.projectionKey!=pk||(!rhw&&std::memcmp(&d.oldProjection,&transforms[TS_PROJECTION],sizeof(D3DMATRIX)))){
     d.projectionValid=true;d.projectionKey=pk;d.oldProjection=transforms[TS_PROJECTION];++d.matrixWrites;
     glMatrixMode(GL_PROJECTION);glLoadIdentity();
     if(!rhw){D3DMATRIX z{};z.m[0][0]=z.m[1][1]=z.m[3][3]=1;z.m[2][2]=2;z.m[3][2]=-1;
@@ -745,12 +751,12 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glLoadMatrixf(&z.m[0][0]);glMultMatrixf(&transforms[TS_PROJECTION].m[0][0]);}
     }else ++d.matrixHits;
     glMatrixMode(GL_MODELVIEW);
-    if(!d.stateCache||!d.modelValid||d.oldModelRhw!=rhw||(!rhw&&(std::memcmp(&d.oldView,&transforms[TS_VIEW],sizeof(D3DMATRIX))||std::memcmp(&d.oldWorld,&transforms[TS_WORLD],sizeof(D3DMATRIX))))){
+    if(!constantCache||!d.modelValid||d.oldModelRhw!=rhw||(!rhw&&(std::memcmp(&d.oldView,&transforms[TS_VIEW],sizeof(D3DMATRIX))||std::memcmp(&d.oldWorld,&transforms[TS_WORLD],sizeof(D3DMATRIX))))){
         d.modelValid=true;d.oldModelRhw=rhw;d.oldView=transforms[TS_VIEW];d.oldWorld=transforms[TS_WORLD];++d.matrixWrites;
         if(rhw)glLoadIdentity();else {glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);glMultMatrixf(&transforms[TS_WORLD].m[0][0]);}
     }else ++d.matrixHits;
     // Fixed-function approximation of the original material and world-space light state.
-    if(!d.stateCache||d.lightingState!=int(lit)){Enable(GL_LIGHTING,lit);d.lightingState=int(lit);++d.stateWrites;}else ++d.stateHits;
+    if(!constantCache||d.lightingState!=int(lit)){Enable(GL_LIGHTING,lit);d.lightingState=int(lit);++d.stateWrites;}else ++d.stateHits;
     if(lit){
         const std::array<u32,4> mk={rs[RS_AMBIENT],rs[RS_NORMALIZENORMALS],rs[RS_SPECULARENABLE],u32(vertexEmission)|(u32(vertexAmbient)<<1)|(u32(vertexDiffuse)<<2)};
         if(!d.lightMaterialValid||d.materialKey!=mk||std::memcmp(&d.cachedMaterial,&material,sizeof material)){
@@ -813,7 +819,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(lit&&d.Pointer(2,normalPtr,3))glNormalPointer(GL_FLOAT,0,normalPtr);
     const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
     const std::array<u32,6> fk={u32(fog),rs[RS_FOGCOLOR],rs[RS_FOGTABLEMODE],rs[RS_FOGSTART],rs[RS_FOGEND],rs[RS_FOGDENSITY]};
-    if(!d.stateCache||!d.fogValid||d.fogKey!=fk){d.fogValid=true;d.fogKey=fk;++d.stateWrites;
+    if(!constantCache||!d.fogValid||d.fogKey!=fk){d.fogValid=true;d.fogKey=fk;++d.stateWrites;
     Enable(GL_FOG,fog);
     if(fog){
         float fc[4];Color(rs[RS_FOGCOLOR],fc);
@@ -854,6 +860,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     else glDrawArrays(mode,0,count);
     }
     if(!d.stateCache)d.ResetClient();
+    if(!constantCache){d.projectionValid=d.modelValid=d.viewportValid=d.depthValid=d.fogValid=false;d.lightingState=-1;}
     ++draws_;
 }
 }

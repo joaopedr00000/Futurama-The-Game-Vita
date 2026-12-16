@@ -87,6 +87,7 @@ void SetVitaPromptGameplay(bool gameplay){
         if(target && obj->fontTexture.Get()!=target){
             obj->fontTexture=target;
             obj->texturing->SetBaseTexture(target);
+            obj->dirty=1;
         }
     }
 }

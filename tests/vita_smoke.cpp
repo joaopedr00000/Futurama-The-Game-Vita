@@ -1,3 +1,4 @@
+#include "game/text/VitaPromptDetect.h"
 #include "platform/vita/LabControls.h"
 static_assert(fut::vita_lab::FailedEdgePenalty(0)==0.f);
 static_assert(fut::vita_lab::FailedEdgePenalty(3)==60.f);
@@ -142,7 +143,23 @@ static void LabControls(){
     assert(!StepJump(true,false,false,1,2,0,2000000));
     assert(StepJump(true,true,false,1,2,0,2000000));
 }
+static void PromptDetection(){
+    std::array<uint8_t,24*24*4> pixels{};
+    const unsigned char colors[4][3]={{20,200,20},{210,20,20},{20,40,220},{210,200,20}};
+    for(int k=0;k<4;++k){
+        pixels.fill(0);
+        for(int y=0;y<24;++y)for(int x=0;x<24;++x){
+            const int dx=x-12,dy=y-12;if(dx*dx+dy*dy>100)continue;
+            auto* p=&pixels[4*(y*24+x)];for(int j=0;j<3;++j)p[j]=colors[k][j];p[3]=255;
+            if(x==12||y==12)p[0]=p[1]=p[2]=255;
+        }
+        assert(text::XboxFaceGlyph(pixels.data(),24,24,24)==k);
+    }
+    pixels.fill(255);assert(text::XboxFaceGlyph(pixels.data(),24,24,24)==-1);
+    pixels.fill(0);assert(text::XboxFaceGlyph(pixels.data(),24,24,24)==-1);
+}
 int main() {
+    PromptDetection();
     LabControls();
     assert(vita_lab::PickupInRange(3,0,3));
     assert(!vita_lab::PickupInRange(5,0,0));

@@ -20,6 +20,11 @@ inline bool ApplyButton(input::GamepadState& pad,unsigned b){
     else if(analog[b]<8)pad.analog[analog[b]]=255;
     return true;
 }
+// A non-negative penalty retains the admissibility of the Euclidean A* heuristic.
+constexpr float FailedEdgePenalty(unsigned failures){return 20.f*float(std::min(5u,failures));}
+inline bool GapJump(bool grounded,bool landing,bool climbing,float rise,float distance,unsigned attempts,unsigned long long elapsed){
+    return grounded&&landing&&!climbing&&rise>=-1.5f&&rise<=1.0f&&distance>=1.0f&&distance<=4.0f&&attempts<2&&elapsed>1500000;
+}
 inline bool StepJump(bool grounded,bool supportedAhead,bool climbing,float rise,float length,unsigned attempts,unsigned long long elapsed){
     return grounded&&supportedAhead&&!climbing&&rise>0.6f&&length<4.f&&length>0.35f&&!attempts&&elapsed>1500000;
 }

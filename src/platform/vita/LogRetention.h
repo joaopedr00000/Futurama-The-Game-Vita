@@ -2,7 +2,7 @@
 #include <string_view>
 
 namespace fut::vita_logs {
-inline constexpr unsigned build = 24;
+inline constexpr unsigned build = 25;
 // Only names emitted by this port, not arbitrary *.log or *.csv.
 constexpr bool Obsolete(std::string_view name, unsigned current = build) {
     if (name == "boot.log" || name == "lab_boot.log" ||
@@ -28,8 +28,8 @@ static_assert(Obsolete("boot.log"));
 static_assert(Obsolete("perf_0023.csv"));
 static_assert(Obsolete("lab_boot_0019.log"));
 static_assert(Obsolete("lab_pickups_0001.log"));
-static_assert(!Obsolete("perf_0024.csv"));
-static_assert(!Obsolete("boot_0024.log"));
+static_assert(Obsolete("perf_0024.csv"));
+static_assert(!Obsolete("boot_0025.log"));
 static_assert(!Obsolete("perf_0025.csv"));
 static_assert(!Obsolete("perf_0023.log"));
 static_assert(!Obsolete("perf_0023-1.csv"));

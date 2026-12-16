@@ -1,3 +1,7 @@
+#include "platform/vita/LabControls.h"
+static_assert(fut::vita_lab::FailedEdgePenalty(0)==0.f);
+static_assert(fut::vita_lab::FailedEdgePenalty(3)==60.f);
+static_assert(fut::vita_lab::FailedEdgePenalty(99)==100.f);
 #include "platform/vita/LogRetention.h"
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"

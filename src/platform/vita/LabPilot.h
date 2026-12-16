@@ -23,6 +23,7 @@
 #include "core/CrtString.h"
 #include <psp2/kernel/processmgr.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -83,15 +84,75 @@ class Pilot {
     std::string contextName;
     bool deathScheduled=false;
     bool havePos=false,halted=false;
+    bool surveyMode=false;
+    using EdgeKey=std::array<int,6>;
+    std::map<EdgeKey,unsigned> blockedEdges;
+    u64 lastGoalRetry=0, combatSince=0, combatCooldown=0, nextCombatScan=0;
+    const game::Character* combatTarget=nullptr;
+    float combatHealth=0;
+    unsigned combatAttempts=0;
+    static EdgeKey Edge(const NiPoint3& a,const NiPoint3& b){
+        auto q=[](float v){return int(std::round(std::clamp(v,-1000000.f,1000000.f)*2.f));};
+        return {q(a.x),q(a.y),q(a.z),q(b.x),q(b.y),q(b.z)};
+    }
+    void RememberBlocked(const NiPoint3& from,const NiPoint3& to){
+        const auto key=Edge(from,to);
+        auto it=blockedEdges.find(key);
+        if(it!=blockedEdges.end()){it->second=std::min(5u,it->second+1);}
+        else if(blockedEdges.size()<512)blockedEdges.emplace(key,1);
+    }
+    float Penalty(const NiPoint3& from,const NiPoint3& to)const{
+        if(blockedEdges.empty())return 0.f;
+        const auto it=blockedEdges.find(Edge(from,to));
+        return it==blockedEdges.end()?0.f:FailedEdgePenalty(it->second);
+    }
+    bool Fight(const game::LevelData& l,const NiPoint3& p,input::GamepadState& pad,u64 now,bool pulse){
+        if(!l.player||!l.camera||!l.camera->sceneCamera||now<combatCooldown)return false;
+        const auto& player=*l.player;
+        if(player.firstPerson||player.OnLadder()||player.OnLedge()||!player.OnGround())return false;
+        if(now>=nextCombatScan){
+            nextCombatScan=now+300000;
+            const game::Character* best=nullptr;float dBest=9.f;
+            for(const auto* ch:l.characters){
+                if(!ch||ch==&player||!ch->IsTargetable()||!ch->agent||ch->agent->target!=&player)continue;
+                const auto q=ch->GetWorldPosition();if(!Finite(q)||std::fabs(q.y-p.y)>2.5f)continue;
+                const float d=Dist(p,q);
+                if(d<dBest&&(d<2.5f||LocalWalk(p,q))){best=ch;dBest=d;}
+            }
+            if(best!=combatTarget){combatTarget=best;combatSince=now;combatHealth=best?best->health:0;combatAttempts=0;}
+        }
+        if(!combatTarget||std::find(l.characters.begin(),l.characters.end(),combatTarget)==l.characters.end()||!combatTarget->IsTargetable()){
+            combatTarget=nullptr;return false;
+        }
+        if(combatTarget->health<combatHealth){combatHealth=combatTarget->health;combatSince=now;}
+        if(now-combatSince>6000000){combatTarget=nullptr;combatCooldown=now+5000000;return false;}
+        const auto q=combatTarget->GetWorldPosition();
+        const float dx=q.x-p.x,dz=q.z-p.z,length=std::hypot(dx,dz);
+        if(!Finite(q)||length>10.f||std::fabs(q.y-p.y)>2.5f){combatTarget=nullptr;return false;}
+        if(length>2.5f && length>0.01f){
+            const auto& C=l.camera->sceneCamera->local.rotate;
+            NiPoint3 A=ni::MulVector(C,NiPoint3{1,0,0}),B=ni::MulVector(C,NiPoint3{0,0,1});
+            A.y=B.y=0;ni::Unitize(A);ni::Unitize(B);
+            const auto stick=CameraStick(dx/length,dz/length,A.x,A.z,B.x,B.z,0.65f);
+            pad.thumbLX=s16(std::clamp(stick.x,-1.f,1.f)*32767);
+            pad.thumbLY=s16(std::clamp(stick.y,-1.f,1.f)*32767);
+        }else{
+            ApplyButton(pad,player.actions.Binding(0xF));
+            if(pulse&&ApplyButton(pad,player.actions.Binding((combatAttempts++&1)?31:32)))lastPulse=now;
+        }
+        // Combat is an interruption, not a failed campaign objective.
+        goalProgress=segmentSince=now;
+        return true;
+    }
     FILE* trace=nullptr;
-    // Dijkstra over actual map AI links. All mutable state belongs to this driver.
+    // Bounded A* over authored AI links; blocked segments accrue a non-negative cost.
     bool Plan(const game::LevelData& l,const NiPoint3& from,const NiPoint3& to){
         route.clear();cursor=0;
         const game::AiNet* selected=nullptr;int start=-1,end=-1;
         float best=std::numeric_limits<float>::infinity();
         for(auto& net:l.aiNets){
             if(!net || net->nodes.empty() || net->nodes.size()>20000)continue;
-            int s=-1,e=-1;float ds=best,de=best;
+            int s=-1,e=-1;float ds=std::numeric_limits<float>::infinity(),de=ds;
             for(size_t i=0;i<net->nodes.size();++i){
                 auto& pos=net->nodes[i].pos;if(!Finite(pos))continue;
                 float x=Dist(from,pos),y=Dist(to,pos);
@@ -105,16 +166,17 @@ class Pilot {
         std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
         std::vector<float> cost(nodes.size(),std::numeric_limits<float>::infinity());
         std::vector<int> prev(nodes.size(),-1);
-        cost[start]=0;open.push({0,start});
+        cost[start]=0;open.push({Dist(nodes[start].pos,nodes[end].pos),start});
         unsigned expanded=0;bool reached=false;
         while(!open.empty()&&expanded<4096){
-            auto [distance,i]=open.top();open.pop();if(distance!=cost[i])continue;
+            auto [priority,i]=open.top();open.pop();
+            if(priority>cost[i]+Dist(nodes[i].pos,nodes[end].pos)+0.0001f)continue;
             if(i==end){reached=true;break;}++expanded;
             for(int k=0;k<std::min(nodes[i].count,8);++k){
                 const auto& link=nodes[i].links[size_t(k)];
                 int j=link.node;if(j<0||size_t(j)>=nodes.size()||!Finite(nodes[j].pos))continue;
-                float n=distance+std::max(0.01f,Dist(nodes[i].pos,nodes[j].pos));
-                if(n<cost[j]){cost[j]=n;prev[j]=i;open.push({n,j});}
+                float n=cost[i]+std::max(0.01f,Dist(nodes[i].pos,nodes[j].pos))+Penalty(nodes[i].pos,nodes[j].pos);
+                if(n<cost[j]){cost[j]=n;prev[j]=i;open.push({n+Dist(nodes[j].pos,nodes[end].pos),j});}
             }
         }
         if(!reached || !std::isfinite(cost[end]))return false;
@@ -325,6 +387,10 @@ class Pilot {
         return true;
     }
     bool Advance(game::app::App& app,const char* reason){
+        if(!surveyMode){
+            std::fprintf(stderr,"[lab][campaign stopped] level=%s reason=%s genuine_completions=%u; no level skip\n",level.c_str(),reason,unsigned(completed.size()));
+            halted=true;return false;
+        }
         for(auto& next:levels)if(!visited.count(next)){
             std::fprintf(stderr,"[lab][audit transition NOT completion] from=%s to=%s reason=%s\n",level.c_str(),next.c_str(),reason);
             app.carry={};app.lives=5;app.SetLevelName(next.c_str());
@@ -338,17 +404,19 @@ public:
     explicit Pilot(const fs::Vfs& vfs){
         game::labObserveScriptPolls=true;
         session=Now();
+        if(FILE* mode=std::fopen("ux0:data/futurama/lab_survey","r")){surveyMode=true;std::fclose(mode);}
+        std::fprintf(stderr,"[lab][mode] %s\n",surveyMode?"survey":"campaign_no_skip");
         // Only level IDs accepted by the engine and present in the user's archive.
         for(int a=1;a<=5;++a)for(int b=1;b<=7;++b){
             char name[16];std::snprintf(name,sizeof name,"Level%d-%d",a,b);
             if(game::app::LevelRecords::Index(name)<0)continue;
             if(vfs.Exists(std::string("scripts\\")+name+".Ful") && vfs.Exists(std::string("Levels\\")+name+"\\"+name+".nif"))levels.emplace_back(name);
         }
-        decisionFile=std::fopen("ux0:data/futurama/lab_decisions_0024.log","w");
-        if(decisionFile){std::fprintf(decisionFile,"build=00.24 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
-        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0024.log","w");pickupProbe.file=pickupFile;
-        if(pickupFile){std::fprintf(pickupFile,"build=00.24 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
-        trace=std::fopen("ux0:data/futurama/lab_trace_0024.csv","w");
+        decisionFile=std::fopen("ux0:data/futurama/lab_decisions_0025.log","w");
+        if(decisionFile){std::fprintf(decisionFile,"build=00.25 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
+        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0025.log","w");pickupProbe.file=pickupFile;
+        if(pickupFile){std::fprintf(pickupFile,"build=00.25 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
+        trace=std::fopen("ux0:data/futurama/lab_trace_0025.csv","w");
         if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
         std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
         for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());
@@ -372,10 +440,10 @@ public:
         const std::string ctxName=current?current->name:"none";
         if(contextName!=ctxName){contextName=ctxName;contextSince=now;deathScheduled=false;}
         if(l && l->name!=level){
-            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();pickupCooldown.clear();pickupFailures.clear();route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;pickupTarget=0;pickupWaitSince=0;SelectPickup(0);sinceLevel=lastMove=now;havePos=false;retries=0;
+            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();pickupCooldown.clear();pickupFailures.clear();blockedEdges.clear();combatTarget=nullptr;combatCooldown=nextCombatScan=0;lastGoalRetry=now;route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;pickupTarget=0;pickupWaitSince=0;SelectPickup(0);sinceLevel=lastMove=now;havePos=false;retries=0;
             std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
         }
-        if(l&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
+        if(l&&current==app.ingame&&app.breakdown&&app.breakdown->open&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
             std::fprintf(stderr,"[lab][genuine completion] %s\n",l->name.c_str());
         const char* action="wait";
         NiPoint3 pos{};float health=0;
@@ -482,15 +550,22 @@ public:
                         if(pickupTarget)FailPickup("goal_distance_stall");goalName.clear();route.clear();interactionSince=0;++retries;
                     }
                 }
-                if(route.empty()||goalName.empty())Choose(*l,pos);
+                if(route.empty()||goalName.empty()){
+                    if(!Choose(*l,pos)&&now-lastGoalRetry>30000000){
+                        // Reconsider previously failed objectives after time has passed; do not permanently abandon a puzzle.
+                        for(auto& [name,count]:attempts)if(count) --count;
+                        lastGoalRetry=now;
+                    }
+                }
                 if(pickupTarget&&pickupWaitSince){action="pickup_wait_native";}
                 else if(interactionSince && !goalName.empty()){
                     // Stay close while sending a real interaction/attack pulse.
-                }else if(!route.empty()&&l->camera&&l->camera->sceneCamera){
-                    while(cursor+1<route.size()&&Dist(pos,route[cursor])<1.25f)++cursor;
+                }else if(Fight(*l,pos,pad,now,pulse)){action="combat_threat";}
+                else if(!route.empty()&&l->camera&&l->camera->sceneCamera){
+                    while(cursor+1<route.size()&&Dist(pos,route[cursor])<1.25f){++cursor;goalProgress=now;}
                     if(segmentIndex!=cursor){segmentIndex=cursor;segmentSince=now;segmentBest=1e30f;segmentJumps=0;groundAhead=true;}
                     const float segmentDistance=Dist(pos,route[cursor]);
-                    if(segmentDistance+0.25f<segmentBest){segmentBest=segmentDistance;segmentSince=now;}
+                    if(segmentDistance+0.25f<segmentBest){segmentBest=segmentDistance;segmentSince=now;goalProgress=now;}
                     const auto& q=route[cursor];float dx=q.x-pos.x,dz=q.z-pos.z;
                     float length=std::sqrt(dx*dx+dz*dz);
                     if(length>0.01f){
@@ -517,12 +592,27 @@ public:
                         }else failedGround=0;
                     }
                     action="navigate";
+                    bool gap=false;
+                    if(!groundAhead&&player.OnGround()&&length>=1.f&&length<=4.f&&pulse&&segmentJumps<2){
+                        float down=3.5f;NiPoint3 landing{q.x,q.y+2.f,q.z};
+                        const bool supported=bool(ni::RayCast(landing,{0,-1,0},down,true,3));
+                        gap=GapJump(true,supported,player.OnLadder()||player.OnLedge(),q.y+2.f-down-pos.y,length,segmentJumps,now-lastJump);
+                        if(gap){
+                            const auto& C=l->camera->sceneCamera->local.rotate;
+                            NiPoint3 A=ni::MulVector(C,NiPoint3{1,0,0}),B=ni::MulVector(C,NiPoint3{0,0,1});
+                            A.y=B.y=0;ni::Unitize(A);ni::Unitize(B);
+                            const auto stick=CameraStick(dx,dz,A.x,A.z,B.x,B.z,0.85f);
+                            pad.thumbLX=s16(std::clamp(stick.x,-1.f,1.f)*32767);pad.thumbLY=s16(std::clamp(stick.y,-1.f,1.f)*32767);
+                            pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_gap_jump";
+                        }
+                    }
                     // Xbox action 0x18 is B in this engine, not A.
-                    if(StepJump(player.OnGround(),groundAhead,player.OnLadder()||player.OnLedge(),q.y-pos.y,length,segmentJumps,now-lastJump)&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
-                    else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
-                    else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<2.f){press(3);action="near_interaction_Y";}
+                    if(!gap&&StepJump(player.OnGround(),groundAhead,player.OnLadder()||player.OnLedge(),q.y-pos.y,length,segmentJumps,now-lastJump)&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
+                    else if(!gap&&player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
+                    else if(!gap&&goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<2.f){press(3);action="near_interaction_Y";}
                     if(now-segmentSince>5000000){
                         std::fprintf(stderr,"[lab][segment blocked] goal=%s cursor=%u distance=%.2f jumps=%u\n",goalName.c_str(),unsigned(cursor),segmentDistance,segmentJumps);
+                        if(cursor>0)RememberBlocked(route[cursor-1],q);
                         if(detourAttempts<2 && ++detourAttempts && Detour(pos,q)){pad={};action="detour_segment";}
                         else {if(pickupTarget)FailPickup("blocked_route");++attempts[goalName];goalName.clear();route.clear();objectiveHandle=0;interactionSince=0;pad={};action="replan_segment";}
                     }
@@ -535,6 +625,10 @@ public:
             // Leave the normal death sequence alone; once in frontend enter the
             // next audit level through the original context transition.
             if(current==app.death && app.death){
+                if(!surveyMode){
+                    if(!deathScheduled){deathScheduled=true;std::fprintf(stderr,"[lab][campaign game over] level=%s completed=%u; no forced restart\n",level.c_str(),unsigned(completed.size()));}
+                    halted=true;return physical;
+                }
                 if(!deathScheduled){
                     deathScheduled=true;
                     if(!level.empty()&&deathRetries<2){++deathRetries;pendingLevel=level;app.carry={};app.lives=5;app.SetLevelName(pendingLevel.c_str());app.death->next=app.ingame;level.clear();}

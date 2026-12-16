@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euxo pipefail
           if [[ "${{ steps.sdk-cache.outputs.cache-hit }}" != true ]]; then
-            vdpm install sdl3 vitaGL vitaShaRK mathneon taihen libjpeg-turbo freetype libpng zlib
+            vdpm install sdl3 vitaGL vitaShaRK libmathneon taihen libjpeg-turbo freetype libpng zlib
           fi
       - name: Configure ARM Cortex-A9
         run: cmake -S . -B build-vita -DFUT_VITA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake

@@ -132,82 +132,69 @@ Have fun!
 - [igno2k](https://github.com/igno2k)
 
 
-## PS Vita experimental port
+## PS Vita — experimental native port
 
-**Status: 00.07 — experimental. Level1-1 gameplay reached on 00.06.** The desktop port's frame-perfect validation does not apply to the Vita backend. The game logic is compiled directly to ARMv7-A/Cortex-A9; there is no Xbox CPU emulator or virtual machine.
+**Current development build: 00.25 (December 16, 2026). Latest measured gameplay: 00.23.** The game boots and reaches active gameplay on real PS Vita hardware, but performance and visual fidelity are not yet ready for a stable release.
 
-See [Vita build and game data instructions](docs/VITA.md) for technical details, build commands and test procedures.
+The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex-A9, using VitaSDK, vitaGL/sceGxm and SDL3. There is no Xbox CPU emulator or virtual machine. The upstream desktop port's frame-perfect validation does **not** apply to the Vita backend.
+
+### Current performance — Road to 30 FPS
+
+| Real-device gameplay metric | 00.21 | 00.22 | 00.23 |
+| --- | ---: | ---: | ---: |
+| Aggregate FPS | 10.04 | 10.67 | **10.61** |
+| Approx. elapsed time per frame | 99.6 ms | 93.7 ms | 94.3 ms |
+| Render phase, mean | 50.84 ms | 47.03 ms | 58.65 ms |
+| Main-thread audio service, mean | Not separately measured | 28.44 ms | **17.80 ms** |
+| Frames in gameplay-only windows | 478 | 724 | 869 |
+
+**Target:** 30 FPS at native 960×544 (33.33 ms per presented frame), with the original 60 Hz fixed simulation step retained.
+
+- Audio service cost decreased by approximately **37.4%** between 00.22 and 00.23, but aggregate FPS did not improve.
+- Rendering is the largest measured phase in the latest sample. These are CPU-side wall-clock timings, including possible GPU waits, not GPU utilization counters.
+- Results are from gameplay-only windows in the supplied hardware CSVs. Aggregate FPS is total frames divided by elapsed window time; phase means are frame-weighted. Routes and scene complexity were not controlled, so these are not matched A/B benchmarks.
+- Build 00.19 also recorded 16.77 FPS over a mixed lab session; a 28.82 FPS final segment could not be confirmed as active gameplay. Neither value establishes sustained gameplay at 30 FPS.
+- Builds 00.24 and 00.25 focus on log maintenance and the lab pilot; no new hardware performance results are available for them.
+
+### Current implementation and known limitations
+
+| Area | Current status |
+| --- | --- |
+| Graphics | Native 960×544 output, logical 848×480 widescreen canvas, no MSAA; VSync off by default. |
+| CPU | Native ARM code, C/NEON vertex packing and skinning, dynamically shared packing work; toolchain-checked LTO. |
+| Core scheduling | Runtime fourth-core execution probe and separate audio/packing affinities. Fourth-core access observed; CapUnlocker plugin identity and per-title utilization are not verified. |
+| Clocks | 500 MHz CPU / 222 MHz GPU observed in 00.21 boot log, user-controlled. |
+| Memory | SFO requests 365 MiB; optional DMR +16 MiB request failed with `0x8080201C` in the supplied boot log. 381 MiB RAM and 112 MiB VMEM are targets, not verified allocations. |
+| Audio | 48 kHz output, fewer redundant DirectSound updates and shorter mixer critical sections. Audio fidelity and remaining contention need testing. Xbox DSP/reverb interpretation is omitted on Vita. |
+| Visual fidelity | Box/shadow artifacts reported in 00.21. 00.22 restored conservative GL defaults and stencil handling; fix not yet confirmed on hardware. Original shader fidelity remains incomplete. |
+| Gameplay | Active gameplay reached; full campaign, all levels and stable 30 FPS are not verified. |
+| Lab AI | 00.25 adds A* routing, failed-edge penalties, reactive combat and experimental gap jumps. No complete autonomous playthrough demonstrated. |
 
 ### Installation and testing
 
-- Use your own original Xbox NTSC-U or PAL copy. No game data is bundled.
-- Recommended: extracted game files in `ux0:data/futurama/game/`, with `default.xbe` and the original directory structure. ISO alternative: `ux0:data/futurama/game.iso`.
-- Install the required vitaGL shader compiler module (`libshacccg.suprx` obtained from your own console).
-- Optional converted H.264/AAC movies go in `ux0:data/futurama/video/`. Missing MP4 movies are skipped in 00.05; the Vita build has no software XMV fallback. See the [conversion instructions](docs/VITA.md#build-0005--test-through-the-menu).
-- Logs: `ux0:data/futurama/boot.log`. Save the log before restarting, since it is overwritten at boot.
-- [Experimental CI builds](../../actions/workflows/vita.yml). A successful build is not a gameplay certification.
+1. Use your own original Xbox NTSC-U or PAL copy. No game data is bundled.
+2. Download the experimental game package from [GitHub Actions](../../actions/workflows/vita.yml), or the separate lab package for automated testing. These are development builds, not stable releases.
+3. Install the VPK and the required vitaGL shader compiler module (`libshacccg.suprx` obtained from your own console).
+4. Place extracted original game files in `ux0:data/futurama/game/`, including `default.xbe` and the original directory structure. Alternatively use `ux0:data/futurama/game.iso`.
+5. Optional converted H.264/AAC movies go in `ux0:data/futurama/video/`. See [Vita documentation](docs/VITA.md) for conversion, dependencies and build commands.
 
-### 00.05 changes
+### Diagnostics and automated testing
 
-| Area | Implementation |
-| --- | --- |
-| Graphics | Direct 960×544 output via vitaGL/sceGxm, logical 848×480 widescreen canvas, no intermediate full-screen blit, no MSAA |
-| Geometry | Pack only the required vertex attributes and avoid unnecessary index copies |
-| Textures | Lazy CPU allocation, direct original pixel uploads where supported, balanced surface/texture reference counts |
-| Audio | Simplified stereo voice mixer retaining pitch, playback positions, HRTF and stream notifications; Xbox DSP interpretation and room reverberation omitted on Vita |
-| Video | SceAvPlayer H.264 + AAC, GXM YUV surfaces; optional MP4 conversion on PC |
-| Timing | 30 FPS presentation cap; original 60 Hz fixed simulation step retained |
-| Diagnostics | Frame times, draw submissions, audio callback and mutex waits, sampled vitaGL memory peaks, system-wide per-core utilization |
+- Game logs: `ux0:data/futurama/boot_0025.log` and `perf_0025.csv`.
+- Lab logs: `lab_boot_0025.log`, `lab_trace_0025.csv`, `lab_decisions_0025.log`, `lab_pickups_0025.log` and `perf_0025.csv` in the same directory.
+- Old recognized diagnostic files are removed automatically at startup. Create an empty `keep_logs` file to retain older versions; copy current-session logs before restarting because same-version files are overwritten.
+- The separate lab VPK defaults to campaign mode without forced level skips. The optional `lab_survey` marker enables coverage-oriented testing. Neither mode certifies a completed campaign.
+- Report issues with the build version, gameplay location, FPS CSV, boot log and screenshots of visual defects.
 
-The 960×544 output contains 522,240 pixels versus 307,200 at 640×480 (+70%). Removing the intermediate full-screen copy may offset this cost; actual GPU time and sustained FPS still need measurement.
+### Development priorities
 
-### Hardware targets and unresolved work
+- Reduce render submission and geometry overhead without sacrificing native resolution or visual fidelity.
+- Continue profiling audio, lock contention and simulation costs.
+- Validate shadows, materials, collisions, saves, audio and all levels on actual hardware.
+- Improve autonomous campaign testing and establish repeatable gameplay benchmarks before claiming stable 30 FPS.
 
-These are engineering targets, **not verified achievements**.
+### Technical documentation and credits
 
-| Requirement | Target / current status |
-| --- | --- |
-| CPU/GPU clocks | 500/222 MHz, manually configured by the user; observed in 00.04 retail log. Overclocking increases heat and may shorten hardware life. |
-| RAM | 381 MiB via optional [DMR](https://github.com/GrapheneCt/DMR); SFO requests 365 MiB and DMR requests +16 MiB. The 00.04 request failed with `0x8080201C`. 381 MiB not confirmed. |
-| VMEM | 112 MiB budget; sampled pool use is logged, full peak and allocation limits not certified. |
-| CPU cores | Four-core scheduling via [CapUnlocker](https://github.com/GrapheneCt/CapUnlocker) remains unimplemented. Current system-wide core counters do not prove title-specific utilization or fourth-core access. |
-| ARM NEON/VFP | Compiler tuning enabled; targeted SIMD optimization and before/after benchmarks still needed. |
-| Shaders | Original pixel shader and default camera fidelity remain incomplete. Two texture stages are supported for common material combinations. |
-| Audio | Below 1 ms of audio work per rendered frame; new mixer not yet measured on hardware. |
-| Frame rate | Locked 30 FPS target (33.33 ms/frame); sustained gameplay performance unverified. |
-| Hardware testing | Menu, level loading, player control, camera, physics, interactions, saves, pause/resume, audio and full playthrough must be verified. |
+See [docs/VITA.md](docs/VITA.md) for the historical build-by-build changelog, architecture and technical limitations.
 
-### Known issue and validation baseline
-
-Retail build 00.04 mounted the extracted assets, completed `App::Init` and continued running in the Intro context after the visible picture went black. The supplied log recorded up to 29.99 FPS but often approximately 14–20 FPS; audio callbacks took around 40–42 ms including mutex waits. The exact graphics failure and individual CPU/GPU costs were not isolated. Build 00.05 addresses suspected video, audio and graphics overhead, but its black-screen fix is not yet confirmed.
-
-Keep diagnostic results and known limitations documented here and in [docs/VITA.md](docs/VITA.md). Use [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), [psp2-tooling](https://github.com/Grarak/psp2-tooling) and [vita-agent-use](https://github.com/shoui520/vita-agent-use) for applicable build and device validation. The hardware bridge is not currently connected. [vkvita](https://github.com/DrDecki/vkvita) is not used: the source is a D3D8-style renderer, not Vulkan or SDL3 GPU. No stable Vita release should be claimed until real gameplay is validated.
-
-[00.06](docs/VITA.md#build-0006--level1-1-texture-upload) addresses a 00.05 retail crash during compressed texture allocation after the first Level1-1 movie was skipped. It also vectorizes the positional audio filter and fixes CPU mask reporting. Retail verification remains pending.
-
-
-[00.07](docs/VITA.md#build-0007) addresses stretched triangles and missing or dark surfaces reported during Level1-1. The 00.06 retail log reached 38.40 seconds of active play. Visual comparison and sustained performance on 00.07 remain unverified.
-
-## Build 00.08 — visual corruption and full campaign audit
-
-Retail video (16.7 s) demonstrates Fry moving in a loaded level with a visible HUD; surfaces have repeated colored block patterns and overlapping/incorrect materials. It does not demonstrate all stages or prove the source of corruption. The separate 00.07 boot log stops at save storage construction, so the boot scan now uses native sceIo directory enumeration. No saves are deleted or reset by this change.
-
-- Compressed BC1/2/3 textures are uploaded using explicit Y-first Morton block addressing into vitaGL's padded allocation, avoiding the asynchronous GXM transfer path. Bounds checks and rectangular/NPOT host tests cover the layout; retail comparison remains mandatory.
-- D3D8 color and alpha arguments, complement/alpha replication, texture factor, select/modulate/add/subtract/interpolation and scale are translated into the vitaGL combiner in the existing two-stage path. Unsupported register combiners, specular/temp arguments and additional stages remain approximations. No new full-screen pass.
-- In active gameplay, D-pad Left/Right map to Xbox White/Black (L2/R2 equivalent), Up/Down to R3/L3. The left analog remains movement and menus retain D-pad navigation. L/R remain the Xbox triggers; Select+L/R remains an alternative for White/Black. Physical click bits are sent even if a particular character does not use them.
-- The VFS audits all numbered regional Fut archives, including after a numbering gap, and reports every mounted archive and level-load error. All existing level code remains included; original game data must remain external and no all-level playthrough is claimed.
-- Inspired by Halo CE Vita's separate GPU/campaign validation and THUG/THUG2's native render/input paths. See https://github.com/BirchWoodGod/halo-ce-vita/blob/main/port/vita/README.md and https://github.com/iwannagooutside/thug2-vita. vitaGL's Y-first layout is documented by its texture_swizzler.cpp. This is an experimental correction, not a completed release.
-
-
-## 00.09 — profiling and CPU capability profiles
-
-Retail 00.08 feedback: image renders correctly, with drops to 8 FPS (~125 ms/frame). No new log was provided, so the cause is not established. The original reconstructed game and its level progression remain in place; full-game completion is unverified. 00.09 adds inclusive timing scopes (simulation, streaming, audio requests, render, vertex packing, texture upload, submission, presentation and file I/O), error/resource counters, slow-frame snapshots, and optional full file/texture traces by creating an empty `ux0:data/futurama/trace_all` file. Normal logs rate-limit repeated errors and report suppressed counts. Verbose I/O logging can distort performance; use it for short reproduction only. Phase timings overlap, GPU submission/presentation are wall time, not hardware GPU counters. Existing debug symbols are retained.
-
-A short native thread probe attempts affinity `0x80000` and checks execution on CPU3. This detects the capability provided by CapUnlocker, not the plugin identity. With confirmed fourth-core access, the game thread targets cores 0–2 and the SDL audio callback core 3. Otherwise game thread targets cores 0–1 and audio core 2. Affinity results are logged; library-owned workers are not forcibly moved. This is an experimental scheduling profile, not automatic parallelization of the game. Successful folder path lookups are cached (bounded to 1024) to avoid repeated directory traversal. No FPS improvement claimed before testing. GPU counters still require external profiling tools; memory samples are not every allocation. No stable release until gameplay validation.
-
-Additional 00.09 diagnostics: native game allocator used/free/peak, per-resource live and released CPU buffer capacities, renderer staging capacity, raw main-thread run-clock deltas, ISO read failures and byte counts. Positive archive lookup cache (4096 entries, cleared on mount) preserves first-match semantics. Released handle records remain for compatibility; diagnostics expose retained buffer capacity rather than claiming all RAM is accounted for. No per-allocation stack tracing, GPU counters or deadlock watchdog in this build.
-
-
-## 00.10 — CPU and storage overhead
-
-Retail 00.09 confirmed fourth-core capability, but the supplied log ends in save scanning before frame profiling. Native ARM packaging succeeded; host-smoke failed due to an unused Vita-only include, now removed. 00.10 uses native save reads with file-level error logs (existing files retained), caches identical texture combiner states within each frame, precomputes channel expansion LUTs for texture decode and retains up to 12 read-only disc descriptors with positioned reads. No changes to original level scripts, graphics resolution or 30 FPS target. Runtime speedup and save loading still require testing. PlayStation glyph replacement is tracked separately: Kenney Input Prompts (CC0), https://kenney.nl/assets/input-prompts; original font atlas mapping must be validated before replacing glyphs. No claim of completed glyph integration.
+Vita adaptation: [joaopedr00000](https://github.com/joaopedr00000). Original reconstructed game: [hiburn8/Futurama-The-Game-The-Recomp](https://github.com/hiburn8/Futurama-The-Game-The-Recomp) and its contributors. Thanks to [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), SDL3 and the Vita homebrew community. No ownership of the original game assets is claimed.

@@ -63,7 +63,13 @@ class Pilot {
     unsigned pickupRetries=0;
     u64 pickupWaitSince=0;
     NiPoint3 pickupPoint{};
-    std::string pickupName;
+    std::string pickupName,pickupKey;
+    std::map<std::string,u64> pickupCooldown;
+    std::map<std::string,unsigned> pickupFailures;
+    unsigned observedCollections=0;
+    FILE* decisionFile=nullptr;
+    bool routeDetour=false;
+    unsigned detourAttempts=0;
     FILE* pickupFile=nullptr;
     u64 segmentSince=0,lastJump=0;
     float segmentBest=1e30f;
@@ -89,7 +95,7 @@ class Pilot {
             for(size_t i=0;i<net->nodes.size();++i){
                 auto& pos=net->nodes[i].pos;if(!Finite(pos))continue;
                 float x=Dist(from,pos),y=Dist(to,pos);
-                if(x<ds){ds=x;s=int(i);}if(y<de){de=y;e=int(i);}
+                if(x<ds && std::fabs(pos.y-from.y)<8.f){ds=x;s=int(i);}if(y<de && std::fabs(pos.y-to.y)<8.f){de=y;e=int(i);}
             }
             if(s>=0&&e>=0&&ds+de<best){best=ds+de;selected=net.get();start=s;end=e;}
         }
@@ -100,20 +106,68 @@ class Pilot {
         std::vector<float> cost(nodes.size(),std::numeric_limits<float>::infinity());
         std::vector<int> prev(nodes.size(),-1);
         cost[start]=0;open.push({0,start});
-        unsigned expanded=0;
+        unsigned expanded=0;bool reached=false;
         while(!open.empty()&&expanded<4096){
             auto [distance,i]=open.top();open.pop();if(distance!=cost[i])continue;
-            if(i==end)break;++expanded;
-            for(auto& link:nodes[i].links){
+            if(i==end){reached=true;break;}++expanded;
+            for(int k=0;k<std::min(nodes[i].count,8);++k){
+                const auto& link=nodes[i].links[size_t(k)];
                 int j=link.node;if(j<0||size_t(j)>=nodes.size()||!Finite(nodes[j].pos))continue;
                 float n=distance+std::max(0.01f,Dist(nodes[i].pos,nodes[j].pos));
                 if(n<cost[j]){cost[j]=n;prev[j]=i;open.push({n,j});}
             }
         }
-        if(!std::isfinite(cost[end]))return false;
+        if(!reached || !std::isfinite(cost[end]))return false;
         for(int i=end;i>=0;i=prev[i]){route.push_back(nodes[i].pos);if(i==start)break;}
         std::reverse(route.begin(),route.end());route.push_back(to);
         std::fprintf(stderr,"[lab][path] net=%s nodes=%u expanded=%u cost=%.2f\n",selected->name.data(),unsigned(route.size()),expanded,cost[end]);
+        return true;
+    }
+    std::string ItemKey(const game::Pickup& item,const std::string& stageName) const {
+        // A script and a fallback referring to the same item share a key;
+        // labels survive streaming/reallocation. Anonymous items use ID + position.
+        if(item.label&&!item.label->empty())return stageName+"/"+*item.label;
+        const auto q=item.GetWorldPosition();
+        return stageName+"/"+item.def->name+"/"+std::to_string(item.id)+"/"+
+            std::to_string(int(q.x))+"/"+std::to_string(int(q.z));
+    }
+    void FailPickup(const char* why){
+        if(pickupKey.empty())return;
+        auto count=++pickupFailures[pickupKey];
+        pickupCooldown[pickupKey]=Now()+std::min(120u,15u*count)*1000000ull;
+        if(decisionFile){std::fprintf(decisionFile,"[pickup deferred] %s reason=%s failures=%u\n",pickupKey.c_str(),why,count);std::fflush(decisionFile);}
+    }
+    // Test a short candidate path in the same walkable band, without altering physics.
+    bool LocalWalk(const NiPoint3& from,const NiPoint3& to){
+        const float dx=to.x-from.x,dz=to.z-from.z,dist=std::sqrt(dx*dx+dz*dz);
+        if(dist<0.25f || dist>24.f || std::fabs(to.y-from.y)>5.f)return false;
+        NiPoint3 origin{from.x,from.y+2.f,from.z};
+        float reach=1.f;
+        if(ni::RayCast(origin,{dx,0,dz},reach,true,3))return false;
+        unsigned steps=std::max(1u,unsigned(std::ceil(dist/4.f)));
+        for(unsigned i=1;i<=steps;++i){
+            float f=float(i)/steps;
+            NiPoint3 q{from.x+dx*f,from.y+3.f,from.z+dz*f};
+            float down=8.f;
+            if(!ni::RayCast(q,{0,-1,0},down,true,3))return false;
+        }
+        return true;
+    }
+    bool Detour(const NiPoint3& pos,const NiPoint3& dest){
+        // Bounded local obstacle avoidance: prefer candidate with clear path,
+        // not repeated blind forward movement.
+        const float heading=std::atan2(dest.z-pos.z,dest.x-pos.x);
+        float best=1e30f;NiPoint3 chosen{};
+        for(float offset:{0.65f,-0.65f,1.2f,-1.2f,1.85f,-1.85f}){
+            float angle=heading+offset;
+            NiPoint3 q{pos.x+8.f*std::cos(angle),pos.y,pos.z+8.f*std::sin(angle)};
+            if(!LocalWalk(pos,q))continue;
+            float score=Dist(q,dest);
+            if(score<best){best=score;chosen=q;}
+        }
+        if(best==1e30f)return false;
+        route.insert(route.begin()+cursor,chosen);routeDetour=true;segmentIndex=~size_t(0);
+        if(decisionFile){std::fprintf(decisionFile,"[detour] target=%s xyz=%.3f,%.3f,%.3f\n",goalName.c_str(),chosen.x,chosen.y,chosen.z);std::fflush(decisionFile);}
         return true;
     }
     bool Eligible(const game::Pickup& item,const game::Player& player) const {
@@ -129,7 +183,7 @@ class Pilot {
         NiPoint3 candidate{item.x+2.5f*std::cos(angle),item.y+0.75f,item.z+2.5f*std::sin(angle)};
         float drop=10.5f;
         if(ni::RayCast(candidate,{0,-1,0},drop,true,3))candidate.y-=drop;
-        else candidate.y=player.y;
+        else candidate.y=item.y-3.f; // preserve destination elevation, never substitute current floor
         return candidate;
     }
     bool Choose(const game::LevelData& l,const NiPoint3& p){
@@ -140,6 +194,7 @@ class Pilot {
         unsigned selectedAction=255;
         std::string selectedKind;
         const game::Pickup* selectedPickup=nullptr;
+        std::string selectedKey;
         auto consider=[&](const NiPoint3& q,const std::string& k,float bias,script::VmAddr handle=0,const char* kind="",unsigned action=255,const game::Pickup* item=nullptr){
             std::string lower=k;for(auto& ch:lower)ch=char(std::tolower(static_cast<unsigned char>(ch)));
             if(!handle&&(lower.find("cam")!=std::string::npos||lower.find("spawn")!=std::string::npos||lower.find("respawn")!=std::string::npos))return;
@@ -148,7 +203,17 @@ class Pilot {
             if(!Finite(q)||targets.count(k))return;
             float dist=Dist(p,q);
             if(dist<1.25f && !interactive){targets.insert(k);return;}
-            float score=dist+std::fabs(q.y-p.y)*2.f+bias+(tried==attempts.end()?0.f:25.f*tried->second);
+            float score=dist+std::fabs(q.y-p.y)*5.f+bias+(tried==attempts.end()?0.f:45.f*tried->second);
+            if(item){
+                const auto* ownerStage=dynamic_cast<const game::Stage*>(item->owner);
+                const auto ik=ItemKey(*item,ownerStage?ownerStage->name:stage);
+                const auto cd=pickupCooldown.find(ik);if(cd!=pickupCooldown.end()&&cd->second>Now())return;
+                const auto failures=pickupFailures.find(ik);
+                const float horizontal=std::hypot(q.x-p.x,q.z-p.z);
+                score=PickupRank(horizontal,q.y-p.y,bias<-10000.f,handle!=0,failures==pickupFailures.end()?0:failures->second);
+                if(ownerStage!=l.currentStage)score+=25.f;
+                if(score<best)selectedKey=ik;
+            }
             if(score<best){best=score;goal=q;key=k;selectedHandle=handle;selectedAction=action;selectedKind=kind;selectedPickup=item;}
         };
         // Read-only observation of conditions the original VM actually polls.
@@ -178,7 +243,7 @@ class Pilot {
                         if(volume->rec1&&volume->rec1->target)q=l.triggers->Position(*volume->rec1);
                         float drop=8.f;auto from=q;from.y+=2.f;
                         if(ni::RayCast(from,{0,-1,0},drop,true,3))q.y=from.y-drop;
-                        consider(q,key+"/script_interact",-20000.f,t.vm,"script_button",l.player->actions.Binding(button->action));
+                        consider(q,key+"/script_interact",-110.f,t.vm,"script_button",l.player->actions.Binding(button->action));
                     }
                 }
                 if(t.kind==game::ScriptTrigger::Pickup&&t.name0){
@@ -196,11 +261,11 @@ class Pilot {
                     // Script centre uses body height; prefer a nearby walkable ground point.
                     float drop=8.f;auto from=q;from.y+=2.f;
                     if(ni::RayCast(from,{0,-1,0},drop,true,3))q.y=from.y-drop;
-                    consider(q,key+"/volume/"+(t.rec1?t.rec1->name:"fixed"),-9000.f,t.vm,"volume");
+                    consider(q,key+"/volume/"+(t.rec1?t.rec1->name:"fixed"),-35.f,t.vm,"volume");
                 }else if(t.kind==game::ScriptTrigger::Health||t.kind==game::ScriptTrigger::Destructable){
                     if(t.rec0&&t.rec0->target){
                         auto q=l.triggers->Position(*t.rec0);
-                        consider(q,key+"/attack/"+t.rec0->name,-9500.f,t.vm,"attack");
+                        consider(q,key+"/attack/"+t.rec0->name,-65.f,t.vm,"attack");
                     }
                 }
             }
@@ -226,8 +291,8 @@ class Pilot {
             std::string name=rec->name;
             for(auto& ch:name)ch=char(std::tolower(static_cast<unsigned char>(ch)));
             if(name.find("exit")!=std::string::npos||name.find("end")!=std::string::npos||name.find("switch")!=std::string::npos||
-                name.find("button")!=std::string::npos||name.find("hammer")!=std::string::npos||name.find("door")!=std::string::npos||name.find("locker")!=std::string::npos||name.find("tool")!=std::string::npos||name.find("key")!=std::string::npos||name.find("fan")!=std::string::npos||name.find("rack")!=std::string::npos)
-                consider(l.triggers->Position(*rec),"trigger/"+rec->name,name.find("hammer")!=std::string::npos?-100.f:name.find("tool")!=std::string::npos?-45.f:-6.f);
+                name.find("button")!=std::string::npos||name.find("hammer")!=std::string::npos||name.find("door")!=std::string::npos||name.find("locker")!=std::string::npos||name.find("tool")!=std::string::npos||name.find("key")!=std::string::npos||name.find("fan")!=std::string::npos||name.find("rack")!=std::string::npos||name.find("lift")!=std::string::npos||name.find("elevator")!=std::string::npos||name.find("shutter")!=std::string::npos||name.find("fridge")!=std::string::npos||name.find("grate")!=std::string::npos||name.find("glass")!=std::string::npos)
+                consider(l.triggers->Position(*rec),"trigger/"+rec->name,name.find("hammer")!=std::string::npos?-70.f:(name.find("lift")!=std::string::npos||name.find("elevator")!=std::string::npos)?-35.f:-5.f);
         }
         // Explore actual AI graph nodes when authored waypoints run out.
         if(key.empty())for(auto& net:l.aiNets)if(net&&net->nodes.size()<=20000){
@@ -239,6 +304,7 @@ class Pilot {
         objectiveKind=!selectedKind.empty()?selectedKind:key.rfind("trigger/",0)==0?"interact":key.find("/pickup/")!=std::string::npos?"collect":"navigate";
         std::fprintf(stderr,"[lab][strategy] kind=%s script_handle=0x%X actual_poll=%d\n",objectiveKind.c_str(),unsigned(objectiveHandle),int(objectiveHandle!=0));
         pickupTarget=selectedPickup?reinterpret_cast<std::uintptr_t>(selectedPickup):0;
+        pickupKey=selectedPickup?selectedKey:"";detourAttempts=0;routeDetour=false;
         SelectPickup(pickupTarget);pickupRetries=0;pickupWaitSince=0;
         if(selectedPickup){
             pickupPoint=selectedPickup->GetWorldPosition();pickupName=selectedPickup->def->name;
@@ -246,7 +312,15 @@ class Pilot {
             std::fprintf(stderr,"[lab][pickup selected] name=%s label=%s id=%u item=%.3f,%.3f,%.3f approach=%.3f,%.3f,%.3f\n",pickupName.c_str(),selectedPickup->label?selectedPickup->label->c_str():"-",selectedPickup->id,pickupPoint.x,pickupPoint.y,pickupPoint.z,goal.x,goal.y,goal.z);
         }
         segmentIndex=~size_t(0); groundAhead=true; failedGround=0;
-        if(!Plan(l,p,goal))route.push_back(goal);
+        if(!Plan(l,p,goal)){
+            if(pickupTarget && std::fabs(goal.y-p.y)>8.f){
+                // Do not walk towards an item across a ceiling. Defer until
+                // elevator/stair/platform access is found by other objectives.
+                FailPickup("no_route_to_floor");goalName.clear();pickupTarget=0;SelectPickup(0);objectiveHandle=0;return false;
+            }
+            route.push_back(goal);
+        }
+        if(decisionFile){std::fprintf(decisionFile,"[goal] stage=%s name=%s kind=%s target=%.3f,%.3f,%.3f path_nodes=%u\n",stage.c_str(),goalName.c_str(),objectiveKind.c_str(),goal.x,goal.y,goal.z,unsigned(route.size()));std::fflush(decisionFile);}
         std::fprintf(stderr,"[lab][goal] level=%s stage=%s goal=%s xyz=%.3f,%.3f,%.3f\n",level.c_str(),stage.c_str(),goalName.c_str(),goal.x,goal.y,goal.z);
         return true;
     }
@@ -270,14 +344,16 @@ public:
             if(game::app::LevelRecords::Index(name)<0)continue;
             if(vfs.Exists(std::string("scripts\\")+name+".Ful") && vfs.Exists(std::string("Levels\\")+name+"\\"+name+".nif"))levels.emplace_back(name);
         }
-        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0016.log","w");pickupProbe.file=pickupFile;
-        if(pickupFile){std::fprintf(pickupFile,"build=00.16 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
-        trace=std::fopen("ux0:data/futurama/lab_trace_0016.csv","w");
+        decisionFile=std::fopen("ux0:data/futurama/lab_decisions_0017.log","w");
+        if(decisionFile){std::fprintf(decisionFile,"build=00.17 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
+        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0017.log","w");pickupProbe.file=pickupFile;
+        if(pickupFile){std::fprintf(pickupFile,"build=00.17 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
+        trace=std::fopen("ux0:data/futurama/lab_trace_0017.csv","w");
         if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
         std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
         for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());
     }
-    ~Pilot(){game::labObserveScriptPolls=false;pickupProbe.file=nullptr;SelectPickup(0);if(pickupFile)std::fclose(pickupFile);if(trace)std::fclose(trace);}
+    ~Pilot(){game::labObserveScriptPolls=false;pickupProbe.file=nullptr;SelectPickup(0);if(pickupFile)std::fclose(pickupFile);if(decisionFile)std::fclose(decisionFile);if(trace)std::fclose(trace);}
     const char* First()const{return levels.empty()?"Level1-1":levels.front().c_str();}
     void Stop(){if(!halted)std::fprintf(stderr,"[lab][manual stop]\n");halted=true;}
     input::GamepadState Drive(game::app::App& app,bool playing,const input::GamepadState& physical){
@@ -296,7 +372,7 @@ public:
         const std::string ctxName=current?current->name:"none";
         if(contextName!=ctxName){contextName=ctxName;contextSince=now;deathScheduled=false;}
         if(l && l->name!=level){
-            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;pickupTarget=0;pickupWaitSince=0;SelectPickup(0);sinceLevel=lastMove=now;havePos=false;retries=0;
+            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();pickupCooldown.clear();pickupFailures.clear();route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;pickupTarget=0;pickupWaitSince=0;SelectPickup(0);sinceLevel=lastMove=now;havePos=false;retries=0;
             std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
         }
         if(l&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
@@ -323,7 +399,9 @@ public:
         }else if(playing&&l&&l->player&&Finite(pos)){
             auto& player=*l->player;
             std::string stageName=l->currentStage?l->currentStage->name:"-";
-            if(stageName!=stage){stage=stageName;route.clear();goalName.clear();objectiveHandle=0;interactionSince=0;pickupTarget=0;pickupWaitSince=0;SelectPickup(0);lastMove=now;
+            if(stageName!=stage){stage=stageName;lastMove=now;
+                // Streaming stage change is not a failed objective. Keep it until
+                // the next live-object check proves it disappeared.
                 std::fprintf(stderr,"[lab][stage] level=%s stage=%s\n",level.c_str(),stage.c_str());
                 for(auto& st:l->stages)if(st&&st->IsLoaded())std::fprintf(stderr,"[lab][stage assets] %s waypoints=%u instances=%u ladders=%u\n",st->name.c_str(),unsigned(st->waypoints.size()),unsigned(st->instances.size()),unsigned(st->ladders.size()));
             }
@@ -331,6 +409,10 @@ public:
             if(player.IsDead()){action="dead_wait";}
             else if(player.hasControl){
                 if(goalName.empty()){pickupTarget=0;pickupWaitSince=0;SelectPickup(0);objectiveHandle=0;}
+                if(observedCollections!=pickupProbe.collections){
+                    observedCollections=pickupProbe.collections;
+                    if(decisionFile){std::fprintf(decisionFile,"[collection progress] total=%u selected=%u frame=%d\n",observedCollections,pickupProbe.selectedCollections,app.frame);std::fflush(decisionFile);}
+                }
                 if(pickupTarget){
                     const game::Pickup* live=nullptr;
                     for(auto& st:l->stages)if(st&&st->IsLoaded())
@@ -339,8 +421,8 @@ public:
                     if(pickupProbe.result==PickupResult::Collected||!live){
                         const bool collected=pickupProbe.result==PickupResult::Collected;
                         std::fprintf(stderr,"[lab][pickup result] item=%s collected=%d disappeared=%d checks=%u total=%u\n",pickupName.c_str(),int(collected),int(!live),pickupProbe.checks,pickupProbe.collections);
-                        if(collected)targets.insert(goalName);
-                        else ++attempts[goalName];
+                        if(collected){targets.insert(goalName);pickupFailures.erase(pickupKey);pickupCooldown.erase(pickupKey);}
+                        else {++attempts[goalName];FailPickup("unloaded_or_removed");}
                         pickupTarget=0;SelectPickup(0);goalName.clear();route.clear();objectiveHandle=0;interactionSince=0;
                     }else{
                         const auto q=live->GetWorldPosition();
@@ -350,7 +432,7 @@ public:
                             if(!pickupWaitSince)pickupWaitSince=now;
                             if(now-pickupWaitSince>1200000){
                                 ++pickupRetries;pickupWaitSince=0;interactionSince=0;
-                                if(pickupRetries>=4){++attempts[goalName];goalName.clear();route.clear();pickupTarget=0;SelectPickup(0);objectiveHandle=0;}
+                                if(pickupRetries>=4){FailPickup("native_collection_rejected");++attempts[goalName];goalName.clear();route.clear();pickupTarget=0;SelectPickup(0);objectiveHandle=0;}
                                 else {goal=Approach(q,pos,pickupRetries);if(!Plan(*l,pos,goal))route.push_back(goal);segmentIndex=~size_t(0);goalProgress=now;closestGoal=Dist(pos,goal);}
                                 std::fprintf(stderr,"[lab][pickup retry] item=%s attempt=%u result=%u\n",pickupName.c_str(),pickupRetries,unsigned(pickupProbe.result));
                             }
@@ -397,7 +479,7 @@ public:
                     }else if(now-goalProgress>12000000){
                         ++attempts[goalName];
                         std::fprintf(stderr,"[lab][goal stalled] target=%s best_distance=%.2f current_distance=%.2f attempts=%u xyz=%.3f,%.3f,%.3f\n",goalName.c_str(),closestGoal,distance,attempts[goalName],pos.x,pos.y,pos.z);
-                        goalName.clear();route.clear();interactionSince=0;++retries;
+                        if(pickupTarget)FailPickup("goal_distance_stall");goalName.clear();route.clear();interactionSince=0;++retries;
                     }
                 }
                 if(route.empty()||goalName.empty())Choose(*l,pos);
@@ -436,12 +518,13 @@ public:
                     }
                     action="navigate";
                     // Xbox action 0x18 is B in this engine, not A.
-                    if(!pickupTarget && StepJump(player.OnGround(),groundAhead,player.OnLadder()||player.OnLedge(),q.y-pos.y,length,segmentJumps,now-lastJump)&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
+                    if(StepJump(player.OnGround(),groundAhead,player.OnLadder()||player.OnLedge(),q.y-pos.y,length,segmentJumps,now-lastJump)&&pulse){pressBinding(player.actions.Binding(0x18));lastJump=now;++segmentJumps;action="planned_step_jump";}
                     else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
                     else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<2.f){press(3);action="near_interaction_Y";}
                     if(now-segmentSince>5000000){
                         std::fprintf(stderr,"[lab][segment blocked] goal=%s cursor=%u distance=%.2f jumps=%u\n",goalName.c_str(),unsigned(cursor),segmentDistance,segmentJumps);
-                        ++attempts[goalName];goalName.clear();route.clear();objectiveHandle=0;interactionSince=0;pad={};action="replan_segment";
+                        if(detourAttempts<2 && ++detourAttempts && Detour(pos,q)){pad={};action="detour_segment";}
+                        else {if(pickupTarget)FailPickup("blocked_route");++attempts[goalName];goalName.clear();route.clear();objectiveHandle=0;interactionSince=0;pad={};action="replan_segment";}
                     }
                 }else {action="no_route";}
             }else action="script_control";

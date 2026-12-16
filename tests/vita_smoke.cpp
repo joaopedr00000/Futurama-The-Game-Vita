@@ -144,6 +144,8 @@ int main() {
     assert(!vita_lab::PickupInRange(0,-1,0));
     assert(!vita_lab::PickupInRange(0,10,0));
     assert(vita_lab::PickupInRange(0,9.99f,0));
+    assert(vita_lab::PickupRank(10,3,true,false,0)<vita_lab::PickupRank(2,27,true,true,0));
+    assert(vita_lab::PickupRank(10,3,true,false,0)<vita_lab::PickupRank(10,3,true,false,2));
     TextureBlocks();
     PhysicalControls();
     Audio();

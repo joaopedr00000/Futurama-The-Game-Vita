@@ -2,6 +2,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <atomic>
+#include <algorithm>
 #include <cstdio>
 namespace fut::vita_cpu {
 // Single persistent worker. Job reads immutable draw state and writes a
@@ -11,7 +12,9 @@ class PackWorker {
     std::atomic<bool> stopping{false}, finished{true};
     void* job=nullptr;
     void (*run)(void*,unsigned,unsigned)=nullptr;
-    unsigned first=0,last=0;
+    std::atomic<unsigned> next{0};
+    unsigned last=0;
+    void Drain(){for(;;){unsigned a=next.fetch_add(256,std::memory_order_relaxed);if(a>=last)break;run(job,a,std::min(a+256,last));}}
     static int Entry(SceSize size,void* arg){
         if(size!=sizeof(PackWorker*)||!arg)return -1;
         auto* self=*static_cast<PackWorker**>(arg);
@@ -20,7 +23,7 @@ class PackWorker {
             if(self->stopping.load(std::memory_order_acquire))return 0;
             // Atomic handshake also provides a C++ happens-before edge.
             if(!self->finished.load(std::memory_order_acquire)){
-                self->run(self->job,self->first,self->last);
+                self->Drain();
                 self->finished.store(true,std::memory_order_release);
                 sceKernelSignalSema(self->done,1);
             }
@@ -48,15 +51,14 @@ public:
     }
     template<class F> void Execute(unsigned n,F& f){
         if(thread<0||n<1024){++serial;f(0,n);return;}
-        const unsigned split=n/2;
-        job=&f;first=split;last=n;
+        job=&f;last=n;next.store(0,std::memory_order_relaxed);
         run=[](void* p,unsigned a,unsigned b){(*static_cast<F*>(p))(a,b);};
         finished.store(false,std::memory_order_release);
         if(sceKernelSignalSema(work,1)<0){
             finished.store(true,std::memory_order_release);++serial;f(0,n);return;
         }
         ++jobs;
-        auto begin=sceKernelGetProcessTimeWide();f(0,split);
+        auto begin=sceKernelGetProcessTimeWide();Drain();
         auto end=sceKernelGetProcessTimeWide();mainUs+=end-begin;
         // Never return while the worker can still reference the draw's stack.
         if(sceKernelWaitSema(done,1,nullptr)<0)

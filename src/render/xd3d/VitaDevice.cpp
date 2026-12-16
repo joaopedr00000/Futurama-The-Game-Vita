@@ -4,6 +4,7 @@
 #include "platform/vita/Diagnostics.h"
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/PackWorker.h"
+#include "platform/vita/CpuKernels.h"
 #include <psp2/io/stat.h>
 #include "engine/ni/NiObjects.h"
 #include "render/TextureDecode.h"
@@ -159,9 +160,22 @@ struct D3D11Device::Impl {
     std::unordered_map<Resource*,Tex> tex;
     // vitaGL copies count*stride separately for every client attribute.
     // Tight arrays avoid redundant copies and overreading the final vertex.
-    std::vector<std::array<float,4>> positions, colors;
-    std::vector<std::array<float,3>> normals;
-    std::vector<std::array<float,2>> uv, uv1;
+    struct Packed {
+        std::vector<std::array<float,4>> positions,colors;
+        std::vector<std::array<float,3>> positions3,normals;
+        std::vector<std::array<float,2>> uv,uv1;
+    };
+    struct PackSlot {
+        Packed p;
+        Resource* src=nullptr;
+        std::array<u32,7> key{};
+        std::vector<u8> original;
+    };
+    Packed scratch;
+    std::array<PackSlot,64> packCache;
+    unsigned cacheHits=0,cacheMisses=0,cKernelCalls=0;
+    bool cacheEnabled=true;
+    std::array<float,256> colorLut{};
     std::vector<u16> indices;
     std::vector<u8> rgba;
     unsigned enabledLights=0;
@@ -181,7 +195,6 @@ struct D3D11Device::Impl {
     GLuint boundFbo=~GLuint(0);
     unsigned fboHits=0,fboMisses=0;
     void InvalidateRaster(){rasterValid=false;boundFbo=~GLuint(0);}
-    std::vector<std::array<float,3>> positions3;
     struct CombinerState { std::array<u32,9> key{};bool valid=false; };
     CombinerState combiner[2];
     unsigned combinerHits=0,combinerMisses=0;
@@ -350,6 +363,8 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     const bool vsync=sceIoGetstat("ux0:data/futurama/vsync",&flag)>=0;
     vglWaitVblankStart(vsync?GL_TRUE:GL_FALSE);
     impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
+    impl_->cacheEnabled=sceIoGetstat("ux0:data/futurama/no_mesh_cache",&flag)<0;
+    for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
     const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
     std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=1024\n",int(vsync),int(parallel),vita_cpu::packMask);
     std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
@@ -361,6 +376,9 @@ void D3D11Device::LogResources() const {
     std::fprintf(stderr,"[diag][raster_cache] hits=%u misses=%u fbo_hits=%u fbo_misses=%u\n",impl_->rasterHits,impl_->rasterMisses,impl_->fboHits,impl_->fboMisses);
     std::fprintf(stderr,"[perf][renderer] light_hits=%u light_misses=%u material_hits=%u material_misses=%u pack_parallel=%u pack_serial=%u pack_main_us=%llu pack_wait_us=%llu\n",
         impl_->lightHits,impl_->lightMisses,impl_->materialHits,impl_->materialMisses,impl_->packWorker.jobs,impl_->packWorker.serial,impl_->packWorker.mainUs,impl_->packWorker.waitUs);
+    size_t cacheBytes=0;
+    for(const auto& e:impl_->packCache)cacheBytes+=e.original.capacity()+e.p.positions3.capacity()*12+e.p.normals.capacity()*12+e.p.colors.capacity()*16+e.p.uv.capacity()*8+e.p.uv1.capacity()*8;
+    std::fprintf(stderr,"[perf][mesh_cache] hits=%u misses=%u c_kernel=%u bytes=%u\n",impl_->cacheHits,impl_->cacheMisses,impl_->cKernelCalls,unsigned(cacheBytes));
     uint64_t live[6]{}, dead[6]{};
     unsigned count[6]{};
     for(const auto& ptr:resources_){
@@ -369,7 +387,7 @@ void D3D11Device::LogResources() const {
     }
     constexpr const char* names[]={"vertex","index","texture","surface","palette","cube"};
     for(unsigned k=0;k<6;++k)std::fprintf(stderr,"[diag][resource_ram] type=%s handles=%u live_capacity=%llu dead_capacity=%llu\n",names[k],count[k],(unsigned long long)live[k],(unsigned long long)dead[k]);
-    std::fprintf(stderr,"[diag][gpu_objects] texture_cache=%u staging_capacity=%u\n",unsigned(impl_->tex.size()),unsigned(impl_->positions.capacity()*sizeof(impl_->positions[0])+impl_->positions3.capacity()*sizeof(impl_->positions3[0])+impl_->colors.capacity()*sizeof(impl_->colors[0])+impl_->normals.capacity()*sizeof(impl_->normals[0])+impl_->uv.capacity()*sizeof(impl_->uv[0])+impl_->uv1.capacity()*sizeof(impl_->uv1[0])+impl_->indices.capacity()*sizeof(u16)+impl_->rgba.capacity()));
+    std::fprintf(stderr,"[diag][gpu_objects] texture_cache=%u staging_capacity=%u\n",unsigned(impl_->tex.size()),unsigned(impl_->scratch.positions.capacity()*sizeof(impl_->scratch.positions[0])+impl_->scratch.positions3.capacity()*sizeof(impl_->scratch.positions3[0])+impl_->scratch.colors.capacity()*sizeof(impl_->scratch.colors[0])+impl_->scratch.normals.capacity()*sizeof(impl_->scratch.normals[0])+impl_->scratch.uv.capacity()*sizeof(impl_->scratch.uv[0])+impl_->scratch.uv1.capacity()*sizeof(impl_->scratch.uv1[0])+impl_->indices.capacity()*sizeof(u16)+impl_->rgba.capacity()));
 }
 void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;}
 void D3D11Device::SetFilter(Filter f){impl_->filter=f;}
@@ -437,9 +455,6 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const auto* surface=renderTarget && renderTarget->parent ? renderTarget->parent : renderTarget;
     const float dx=screenSpaceOffset[0]+0.53125f*(surface==d.screen ? float(surface->width)/d.width : 1.f);
     const float dy=screenSpaceOffset[1]+0.53125f*(surface==d.screen ? float(surface->height)/d.height : 1.f);
-    if(rhw)d.positions.resize(n);else d.positions3.resize(n);
-    d.colors.resize(n);
-    if(lit) d.normals.resize(n);
     const auto* ts1=textureState[1];
     const u32 op1=ts1[TSS_COLOROP], set1=ts1[TSS_TEXCOORDINDEX];
     // Use a second fixed-function sampler for mesh UVs. Generated projectors
@@ -447,8 +462,6 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const bool second=tc && textures[0] && textures[1] && set1<tc &&
         !ts1[TSS_TEXTURETRANSFORMFLAGS] && textureState[0][TSS_COLOROP]!=1 &&
         (op1>=2 && op1<=24);
-    if(tc) d.uv.resize(n);
-    if(second) d.uv1.resize(n);
     const u32 stage=tc ? std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1) : 0;
     const bool video=tc && textures[0] && textures[0]->format==0x24;
     const float uScale=video ? 1.f/std::max(1u,textures[0]->width) : 1.f;
@@ -460,16 +473,42 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                             && textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
+    const bool simple=!rhw&&!projected&&!video&&!(lighting&&!lit);
+    const u32 normalOffset=12+(fvf&32?4:0);
+    const u32 colorOffset=normalOffset+(hasN?12:0);
+    const u32 texOffset=colorOffset+(hasD?4:0)+(hasS?4:0);
+    const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
+    const std::array<u32,7> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
+    const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=24;
+    auto* slot=useCache?&d.packCache[((reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^fvf^(stage<<5)^(second?0x40u:0))&63u]:nullptr;
+    const size_t sourceBytes=size_t(n)*streamStride;
+    const bool cached=slot&&slot->src==streamSource&&slot->key==cacheKey&&slot->original.size()==sourceBytes&&
+        std::memcmp(slot->original.data(),source,sourceBytes)==0;
+    auto& arrays=slot?slot->p:d.scratch;
+    if(cached)++d.cacheHits;
+    else {
+    if(slot)++d.cacheMisses;
+    if(rhw)arrays.positions.resize(n);else arrays.positions3.resize(n);
+    arrays.colors.resize(n);
+    if(lit)arrays.normals.resize(n);
+    if(tc)arrays.uv.resize(n);
+    if(second)arrays.uv1.resize(n);
     { VD_SCOPE(Pack);
     auto pack=[&](unsigned begin,unsigned end){
+    if(simple){
+        fut_pack_xyz(source,streamStride,begin,end,lit?int(normalOffset):-1,hasD?int(colorOffset):-1,
+            tc?int(texOffset+uvOffset):-1,4*std::min(2u,dims[stage]),second?int(texOffset+uvOffset1):-1,second?4*std::min(2u,dims[set1]):0,
+            reinterpret_cast<float*>(arrays.positions3.data()),reinterpret_cast<float*>(arrays.normals.data()),reinterpret_cast<float*>(arrays.colors.data()),
+            reinterpret_cast<float*>(arrays.uv.data()),reinterpret_cast<float*>(arrays.uv1.data()),d.colorLut.data());return;
+    }
     for(u32 i=begin;i<end;++i){
-        auto* pos=rhw?d.positions[i].data():d.positions3[i].data();
-        auto* color=d.colors[i].data();
+        auto* pos=rhw?arrays.positions[i].data():arrays.positions3[i].data();
+        auto* color=arrays.colors[i].data();
         const u8* p=streamSource->data.data()+size_t(lo+i)*streamStride;
         std::memcpy(pos,p,rhw?16:12);p+=rhw?16:12;
         if(fvf&32)p+=4;
         const u8* normal=p;
-        if(hasN){if(lit) std::memcpy(d.normals[i].data(),p,12);p+=12;}
+        if(hasN){if(lit) std::memcpy(arrays.normals[i].data(),p,12);p+=12;}
         if(hasD){u32 a;std::memcpy(&a,p,4);Color(a,color);p+=4;}
         else std::fill(color,color+4,1.0f);
         // Without directional/point lights the Xbox still adds emission and
@@ -484,7 +523,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
         if(hasS)p+=4;
         if(tc){
-            auto* uv=d.uv[i].data();
+            auto* uv=arrays.uv[i].data();
             if(dims[stage]==1) uv[1]=0;
             std::memcpy(uv,p+uvOffset,4*std::min(2u,dims[stage]));
             if(projected) {
@@ -503,7 +542,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                 for(int c=0;c<2;++c) uv[c]=v[0]*m[0][c]+v[1]*m[1][c]+v[2]*m[2][c]+m[3][c];
             }
             if(second) {
-                auto& secondUV=d.uv1[i];
+                auto& secondUV=arrays.uv1[i];
                 secondUV[1]=0;
                 std::memcpy(secondUV.data(),p+uvOffset1,4*std::min(2u,dims[set1]));
             }
@@ -517,7 +556,10 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
     }
     };
+    if(simple)++d.cKernelCalls;
     d.packWorker.Execute(n,pack);
+    }
+    if(slot){slot->original.assign(source,source+sourceBytes);slot->src=streamSource;slot->key=cacheKey;}
     }
     GLenum mode=GL_TRIANGLES;
     switch(primitive){case PT_POINTLIST:mode=GL_POINTS;break;case PT_LINELIST:mode=GL_LINES;break;
@@ -627,7 +669,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
 
             glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
         }else ++d.lightHits;
-        glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,0,d.normals.data());
+        glEnableClientState(GL_NORMAL_ARRAY);glNormalPointer(GL_FLOAT,0,arrays.normals.data());
     }
     const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
     Enable(GL_FOG,fog);
@@ -642,11 +684,11 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glActiveTexture(GL_TEXTURE0);Enable(GL_TEXTURE_2D,tex&&tc);glBindTexture(GL_TEXTURE_2D,tex);
     if(tex&&tc){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
-    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(rhw?4:3,GL_FLOAT,0,rhw?static_cast<const void*>(d.positions.data()):static_cast<const void*>(d.positions3.data()));
-    glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,d.colors.data());
+    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(rhw?4:3,GL_FLOAT,0,rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data()));
+    glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,arrays.colors.data());
     if(tex&&tc){
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-        glTexCoordPointer(2,GL_FLOAT,0,d.uv.data());
+        glTexCoordPointer(2,GL_FLOAT,0,arrays.uv.data());
     }
     if(tex1) {
         glActiveTexture(GL_TEXTURE1);
@@ -656,7 +698,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         d.Wrap(textures[1],Address(ts1[TSS_ADDRESSU]),Address(ts1[TSS_ADDRESSV]));
         d.SetCombiner(1,ts1,rs[RS_TEXTUREFACTOR]);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-        glTexCoordPointer(2,GL_FLOAT,0,d.uv1.data());
+        glTexCoordPointer(2,GL_FLOAT,0,arrays.uv1.data());
         glActiveTexture(GL_TEXTURE0);
         glClientActiveTexture(GL_TEXTURE0);
     }

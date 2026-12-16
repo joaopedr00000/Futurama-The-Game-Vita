@@ -185,9 +185,9 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     SceIoStat labFlag{};
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
-    std::freopen(labMode?"ux0:data/futurama/lab_boot_0018.log":"ux0:data/futurama/boot.log","w",stderr);
+    std::freopen(labMode?"ux0:data/futurama/lab_boot_0019.log":"ux0:data/futurama/boot.log","w",stderr);
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    std::fprintf(stderr,"Futurama native ARM 00.18; target 30 FPS; newlib heap 224 MiB\n");
+    std::fprintf(stderr,"Futurama native ARM 00.19; target 30 FPS; newlib heap 224 MiB\n");
     vita_lab::KeepAwake awake(labMode);
     // SFO requests 365 MiB. DMR may grant 16 MiB more; never terminate mini apps.
     { SceIoStat flag{}; vita_diag::verbose=sceIoGetstat("ux0:data/futurama/trace_all",&flag)>=0; }
@@ -220,9 +220,7 @@ int main() try {
     // Match the engine's widescreen mode. Pixel-based UI layout stays in 480-line units.
     ni::ScreenCanvas::width = 848; // nearest even width to 480 * 960 / 544
     device.SetCanvasSize(ni::ScreenCanvas::width, ni::ScreenCanvas::kHeight);
-    SceIoStat perfFlag{};
-    const bool native=sceIoGetstat("ux0:data/futurama/native_resolution",&perfFlag)>=0;
-    const unsigned renderW=native?960:720,renderH=native?544:408;
+    const unsigned renderW=960,renderH=544;
     std::fprintf(stderr,"[perf] framebuffer=%ux%u goal_fps=25 cap_fps=30\n",renderW,renderH);
     if(!device.Init(nullptr,renderW,renderH,error)) return Fail(error);
     std::fprintf(stderr,"vitaGL initialized\n");
@@ -273,7 +271,7 @@ int main() try {
     LogMemory("App::Init");
     u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
     unsigned frames = 0, misses = 0, steps = 0, remainder = 0;
-    FILE* perf=std::fopen("ux0:data/futurama/perf_0018.csv","w");
+    FILE* perf=std::fopen("ux0:data/futurama/perf_0019.csv","w");
     if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame\n");std::fflush(perf);}
     u32 lastDraws = device.draws();
     vita_cpu::Main();
@@ -317,7 +315,7 @@ int main() try {
             LogProgress(app);
             std::fprintf(stderr, "[GPU-bound][submission count, GPU time unknown] draws/frame=%.1f\n",
                 double(device.draws()-lastDraws)/frames);
-            if(perf){std::fprintf(perf,"00.18,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps,double(device.draws()-lastDraws)/frames);std::fflush(perf);}
+            if(perf){std::fprintf(perf,"00.19,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f\n",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps,double(device.draws()-lastDraws)/frames);std::fflush(perf);}
             lastDraws=device.draws();
             LogCores();
             LogMainThread();

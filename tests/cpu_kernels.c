@@ -1,0 +1,18 @@
+#include "platform/vita/CpuKernels.h"
+#include <assert.h>
+#include <math.h>
+#include <string.h>
+#include <stdint.h>
+int main(void){
+    uint8_t src[64]={0};float p[3]={1,2,3},n[3]={0,1,0},u[2]={.5f,.75f},lut[256];uint32_t col=0x80402010;
+    for(int i=0;i<256;++i)lut[i]=(float)i/255.f;
+    memcpy(src,p,12);memcpy(src+12,n,12);memcpy(src+24,&col,4);memcpy(src+28,u,8);
+    float xyz[3],norm[3],rgba[4],uv[2],unused[2];
+    fut_pack_xyz(src,36,0,1,12,24,28,8,-1,0,xyz,norm,rgba,uv,unused,lut);
+    assert(memcmp(xyz,p,12)==0&&memcmp(norm,n,12)==0&&memcmp(uv,u,8)==0);
+    assert(rgba[0]==lut[64]&&rgba[1]==lut[32]&&rgba[2]==lut[16]&&rgba[3]==lut[128]);
+    float mat[9]={1,0,0,0,1,0,0,0,1},tr[3]={2,4,6},out[3]={0},nn[3]={0};
+    fut_skin_weight(p,n,mat,mat,tr,.5f,out,nn);
+    assert(out[0]==1.5f&&out[1]==3&&out[2]==4.5f&&nn[1]==.5f);
+    return 0;
+}

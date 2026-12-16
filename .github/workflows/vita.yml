@@ -14,6 +14,8 @@ jobs:
         run: |
           g++ -std=c++20 -O2 -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_smoke.cpp src/render/xd3d/XD3DDevice.cpp src/render/xd3d/XD3DTypes.cpp src/core/XbeImage.cpp src/engine/ni/ScreenCanvas.cpp -Wl,--gc-sections -o vita-smoke
           ./vita-smoke
+          cc -std=c11 -O3 -ffp-contract=off -Isrc tests/cpu_kernels.c src/platform/vita/CpuKernels.c -o cpu-kernels
+          ./cpu-kernels
   build:
     runs-on: ubuntu-latest
     container: vitasdk/vitasdk:2026.08

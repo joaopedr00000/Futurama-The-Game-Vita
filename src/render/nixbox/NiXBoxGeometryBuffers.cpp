@@ -1,6 +1,10 @@
 // The NiXBoxRenderer's geometry buffers; see NiXBoxGeometryBuffers.h. x87 arithmetic in the original's order (double =
 // the extended register, F() = a float store).
 #include "render/nixbox/NiXBoxGeometryBuffers.h"
+#ifdef FUT_VITA
+#include "platform/vita/CpuKernels.h"
+#include <psp2/io/stat.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -463,6 +467,9 @@ void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, co
     // world -> skin: the skin data's root-parent-to-skin after the inverse of the root parent's world transform
     const ni::NiTransform toSkin = ni::Compose(sd->rootParentToSkin, ni::Invert(skin.rootParent->world));
     const bool withNormals = normals && nrm;
+#ifdef FUT_VITA
+    static const bool fast=[](){SceIoStat st{};return sceIoGetstat("ux0:data/futurama/precise_skin",&st)<0;}();
+#endif
     auto at = [stride](u8* base, u32 v) { return reinterpret_cast<f32*>(base + size_t(v) * stride); };
     for (u32 v = 0; v < count; ++v) {                 // the destination cleared (stride 12: memset; else ZERO)
         std::memset(at(pos, v), 0, 12);
@@ -484,6 +491,15 @@ void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, co
             if (vi >= count) continue;                // (the original writes past the buffer)
             const ni::NiPoint3 P = vertices ? vertices[vi] : ni::NiPoint3{};
             f32* d = at(pos, vi);
+#ifdef FUT_VITA
+            if(fast){
+                const float p[3]={P.x,P.y,P.z};
+                const float n[3]={withNormals?normals[vi].x:0,withNormals?normals[vi].y:0,withNormals?normals[vi].z:0};
+                const float tr[3]={t.translate.x,t.translate.y,t.translate.z};
+                fut_skin_weight(p,withNormals?n:nullptr,&Ms[0][0],&M[0][0],tr,float(w),d,withNormals?at(nrm,vi):nullptr);
+                continue;
+            }
+#endif
             if (withNormals) {
                 const double px = P.x, py = P.y, pz = P.z;
                 const double x = ((Ms[0][0] * px + Ms[0][1] * py) + Ms[0][2] * pz) + t.translate.x;

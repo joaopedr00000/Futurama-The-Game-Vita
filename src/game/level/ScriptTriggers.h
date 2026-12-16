@@ -24,6 +24,9 @@
 #include <vector>
 
 namespace fut::game {
+#ifdef FUT_VITA
+inline bool labObserveScriptPolls=false;
+#endif
 
 class LevelData;
 struct TriggerRec;
@@ -44,6 +47,10 @@ struct ScriptTrigger {
     u8 flag64 = 0, flag65 = 0;                        // Health +0x64 / +0x65
     u32 action = 0;                                   // Button +0x0C
     script::VmAddr groupData = 0;                     // Group: the array (+0x10 data, +0x14 capacity, +0x18 size)
+#ifdef FUT_VITA
+    u64 labPollUs=0;
+    u32 labPollCount=0;
+#endif
     u32 capacity = 1, count = 0;
     std::vector<script::VmAddr> children;
 };

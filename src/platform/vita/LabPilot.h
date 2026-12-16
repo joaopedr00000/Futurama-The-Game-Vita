@@ -15,6 +15,10 @@
 #include "game/level/Stage.h"
 #include "game/level/Camera.h"
 #include "game/level/TriggerManager.h"
+#include "game/level/ScriptTriggers.h"
+#include "core/memory/MemoryManager.h"
+#include "engine/ni/NiCollision.h"
+#include "core/CrtString.h"
 #include <psp2/kernel/processmgr.h>
 #include <algorithm>
 #include <cmath>
@@ -48,6 +52,13 @@ class Pilot {
     u64 goalProgress=0,interactionSince=0,nextDecision=0;
     std::map<std::string,unsigned> attempts;
     std::string objectiveKind;
+    script::VmAddr objectiveHandle=0;
+    unsigned goalAction=255;
+    u64 lastGroundCheck=0;
+    bool groundAhead=true;
+    unsigned failedGround=0;
+    std::string pendingLevel;
+    unsigned deathRetries=0;
     u64 sinceLevel=0,lastReport=0,lastMove=0,lastPlan=0,lastPulse=0,session=0;
     u64 contextSince=0;
     std::string contextName;
@@ -96,17 +107,53 @@ class Pilot {
         if(Now()<nextDecision)return false;
         nextDecision=Now()+350000;
         float best=std::numeric_limits<float>::infinity();std::string key;
-        auto consider=[&](const NiPoint3& q,const std::string& k,float bias){
+        script::VmAddr selectedHandle=0;
+        unsigned selectedAction=255;
+        std::string selectedKind;
+        auto consider=[&](const NiPoint3& q,const std::string& k,float bias,script::VmAddr handle=0,const char* kind="",unsigned action=255){
             std::string lower=k;for(auto& ch:lower)ch=char(std::tolower(static_cast<unsigned char>(ch)));
             if(lower.find("cam")!=std::string::npos||lower.find("spawn")!=std::string::npos||lower.find("respawn")!=std::string::npos)return;
-            bool interactive=lower.find("trigger/")==0 || lower.find("/pickup/")!=std::string::npos;
+            bool interactive=handle || lower.find("trigger/")==0 || lower.find("/pickup/")!=std::string::npos;
             const auto tried=attempts.find(k);if(tried!=attempts.end()&&tried->second>=3)return;
             if(!Finite(q)||targets.count(k))return;
             float dist=Dist(p,q);
             if(dist<1.25f && !interactive){targets.insert(k);return;}
             float score=dist+std::fabs(q.y-p.y)*2.f+bias+(tried==attempts.end()?0.f:25.f*tried->second);
-            if(score<best){best=score;goal=q;key=k;}
+            if(score<best){best=score;goal=q;key=k;selectedHandle=handle;selectedAction=action;selectedKind=kind;}
         };
+        // Read-only observation of conditions the original VM actually polls.
+        // Never invoke Test() here: it changes game state and pad disable counters.
+        if(l.scriptTriggers&&l.player&&l.triggers){
+            const auto recent=Now();
+            for(const auto& holder:l.scriptTriggers->list){
+                if(!holder)continue;
+                const auto& t=*holder;
+                if(t.state||!t.labPollCount||recent-t.labPollUs>2500000)continue;
+                const auto key="script/"+std::to_string(t.vm);
+                if(t.kind==game::ScriptTrigger::Pickup&&t.name0){
+                    const char* label=static_cast<const char*>(mem::FromVmAddr(t.name0));
+                    if(!label)continue;
+                    for(auto& st:l.stages)if(st&&st->IsLoaded())
+                        for(auto* o=st->NextObject(nullptr);o;o=st->NextObject(o)){
+                            auto* pk=dynamic_cast<const game::Pickup*>(o);
+                            if(pk&&pk->CanCollect()&&pk->label&&crt::StrICmp(pk->label->c_str(),label)==0)
+                                consider(pk->GetWorldPosition(),key+"/pickup/"+label,-10000.f,t.vm,"collect");
+                        }
+                }else if((t.kind==game::ScriptTrigger::Sphere||t.kind==game::ScriptTrigger::Box)&&t.rec0&&t.rec0->target==l.player){
+                    auto q=t.centre;
+                    if(t.rec1&&t.rec1->target)q=l.triggers->Position(*t.rec1);
+                    // Script centre uses body height; prefer a nearby walkable ground point.
+                    float drop=8.f;auto from=q;from.y+=2.f;
+                    if(ni::RayCast(from,{0,-1,0},drop,true,3))q.y=from.y-drop;
+                    consider(q,key+"/volume/"+(t.rec1?t.rec1->name:"fixed"),-9000.f,t.vm,"volume");
+                }else if(t.kind==game::ScriptTrigger::Health||t.kind==game::ScriptTrigger::Destructable){
+                    if(t.rec0&&t.rec0->target){
+                        auto q=l.triggers->Position(*t.rec0);
+                        consider(q,key+"/attack/"+t.rec0->name,-9500.f,t.vm,"attack");
+                    }
+                }
+            }
+        }
         for(auto& st:l.stages)if(st&&st->IsLoaded()){
             for(auto& wp:st->waypoints)consider(wp.position,st->name+"/"+wp.name,st.get()==l.currentStage?0.f:15.f);
             for(auto* obj=st->NextObject(nullptr);obj;obj=st->NextObject(obj)){
@@ -133,7 +180,9 @@ class Pilot {
         }
         if(key.empty())return false;
         goalName=key;lastPlan=goalProgress=Now();closestGoal=Dist(p,goal);interactionSince=0;route.clear();cursor=0;
-        objectiveKind=key.rfind("trigger/",0)==0?"interact":key.find("/pickup/")!=std::string::npos?"collect":"navigate";
+        objectiveHandle=selectedHandle;goalAction=selectedAction;
+        objectiveKind=!selectedKind.empty()?selectedKind:key.rfind("trigger/",0)==0?"interact":key.find("/pickup/")!=std::string::npos?"collect":"navigate";
+        std::fprintf(stderr,"[lab][strategy] kind=%s script_handle=0x%X actual_poll=%d\n",objectiveKind.c_str(),unsigned(objectiveHandle),int(objectiveHandle!=0));
         if(!Plan(l,p,goal))route.push_back(goal);
         std::fprintf(stderr,"[lab][goal] level=%s stage=%s goal=%s xyz=%.3f,%.3f,%.3f\n",level.c_str(),stage.c_str(),goalName.c_str(),goal.x,goal.y,goal.z);
         return true;
@@ -150,19 +199,20 @@ class Pilot {
     }
 public:
     explicit Pilot(const fs::Vfs& vfs){
+        game::labObserveScriptPolls=true;
         session=Now();
         // Only level IDs accepted by the engine and present in the user's archive.
         for(int a=1;a<=5;++a)for(int b=1;b<=7;++b){
             char name[16];std::snprintf(name,sizeof name,"Level%d-%d",a,b);
             if(game::app::LevelRecords::Index(name)<0)continue;
-            if(vfs.Exists(std::string("Levels/")+name+"/defs.nif"))levels.emplace_back(name);
+            if(vfs.Exists(std::string("scripts\\")+name+".Ful") && vfs.Exists(std::string("Levels\\")+name+"\\"+name+".nif"))levels.emplace_back(name);
         }
         trace=std::fopen("ux0:data/futurama/lab_trace.csv","a");
         if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
         std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
         for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());
     }
-    ~Pilot(){if(trace)std::fclose(trace);}
+    ~Pilot(){game::labObserveScriptPolls=false;if(trace)std::fclose(trace);}
     const char* First()const{return levels.empty()?"Level1-1":levels.front().c_str();}
     void Stop(){if(!halted)std::fprintf(stderr,"[lab][manual stop]\n");halted=true;}
     input::GamepadState Drive(game::app::App& app,bool playing,const input::GamepadState& physical){
@@ -178,7 +228,7 @@ public:
         const std::string ctxName=current?current->name:"none";
         if(contextName!=ctxName){contextName=ctxName;contextSince=now;deathScheduled=false;}
         if(l && l->name!=level){
-            level=l->name;visited.insert(level);stage.clear();targets.clear();attempts.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
+            level=l->name;if(pendingLevel!=level)deathRetries=0;pendingLevel.clear();visited.insert(level);stage.clear();targets.clear();attempts.clear();route.clear();goalName.clear();sinceLevel=lastMove=now;havePos=false;retries=0;
             std::fprintf(stderr,"[lab][enter] level=%s\n",level.c_str());
         }
         if(l&&app.records.BestTime(l->name.c_str())>=0&&completed.insert(l->name).second)
@@ -212,6 +262,13 @@ public:
             if(!havePos||Dist(pos,lastPos)>0.6f){lastPos=pos;lastMove=now;havePos=true;}
             if(player.IsDead()){action="dead_wait";}
             else if(player.hasControl){
+                if(objectiveHandle && l->scriptTriggers){
+                    const auto* t=l->scriptTriggers->Get(objectiveHandle);
+                    if(!t || t->state){
+                        std::fprintf(stderr,"[lab][script condition changed] handle=0x%X state=%u target=%s (not level completion)\n",unsigned(objectiveHandle),t?t->state:0,goalName.c_str());
+                        targets.insert(goalName);goalName.clear();route.clear();objectiveHandle=0;interactionSince=0;
+                    }
+                }
                 if(!goalName.empty()){
                     float distance=Dist(pos,goal);
                     if(distance+0.75f<closestGoal){closestGoal=distance;goalProgress=now;}
@@ -221,8 +278,9 @@ public:
                         // Do not treat reaching a scripted object as completing its objective.
                         if(now-interactionSince<4500000){
                             unsigned phase=unsigned((now-interactionSince)/750000)%3;
-                            press(phase==0?3:phase==1?2:0);
-                            action=phase==0?"interact_Y":"attack_object";
+                            if(objectiveKind=="attack"){press(phase%2?0:2);action="script_attack";}
+                            else if(objectiveKind=="collect"||objectiveKind=="volume"){action="await_script_condition";}
+                            else {press(phase==0?3:phase==1?2:0);action=phase==0?"interact_Y":"attack_object";}
                         }else{
                             ++attempts[goalName];
                             std::fprintf(stderr,"[lab][interaction trial ended] target=%s attempts=%u (not objective completion)\n",goalName.c_str(),attempts[goalName]);
@@ -253,10 +311,20 @@ public:
                         float sy=dx*A.x+dz*A.z,sx=dx*B.x+dz*B.z;
                         pad.thumbLX=s16(std::clamp(sx,-1.f,1.f)*32767);
                         pad.thumbLY=s16(std::clamp(sy,-1.f,1.f)*32767);
+                        // Check ahead at bounded frequency; do not blindly run off ledges.
+                        if(now-lastGroundCheck>300000 && player.OnGround()){
+                            lastGroundCheck=now;float down=4.0f;
+                            NiPoint3 probe{pos.x+dx*2.0f,pos.y+1.0f,pos.z+dz*2.0f};
+                            groundAhead=bool(ni::RayCast(probe,{0,-1,0},down,true,3));
+                        }
+                        if(!groundAhead && player.OnGround() && q.y<pos.y+0.6f){
+                            pad.thumbLX=0;pad.thumbLY=0;
+                            if(++failedGround>12){goalProgress=0;failedGround=0;groundAhead=true;}
+                        }else failedGround=0;
                     }
                     action="navigate";
                     // Xbox action 0x18 is B in this engine, not A.
-                    if(player.OnGround()&&(q.y-pos.y>0.6f||now-goalProgress>1800000)){press(1);action="jump_recovery";}
+                    if(player.OnGround()&&groundAhead&&(q.y-pos.y>0.6f||now-goalProgress>1800000)){press(1);action="jump_recovery";}
                     else if(player.lockTarget&&std::find(l->characters.begin(),l->characters.end(),player.lockTarget)!=l->characters.end()&&!player.lockTarget->IsDead()){press(0);action="attack_locked";}
                     else if(goalName.rfind("trigger/",0)==0&&Dist(pos,goal)<4.f){press(3);action="test_interaction_Y";}
                 }else {action="no_route";}
@@ -267,9 +335,17 @@ public:
             action="context_wait";press(0);
             // Leave the normal death sequence alone; once in frontend enter the
             // next audit level through the original context transition.
-            if(current==app.death && app.death && !deathScheduled){
-                deathScheduled=true;
-                if(Advance(app,"game_over"))app.death->next=app.ingame;
+            if(current==app.death && app.death){
+                if(!deathScheduled){
+                    deathScheduled=true;
+                    if(!level.empty()&&deathRetries<2){++deathRetries;pendingLevel=level;app.carry={};app.lives=5;app.SetLevelName(pendingLevel.c_str());app.death->next=app.ingame;level.clear();}
+                    else if(Advance(app,"game_over"))app.death->next=app.ingame;
+                }
+                if(now-contextSince>12000000 && !halted){
+                    // Only skip the stuck lab death presentation, never gameplay or a win.
+                    app.death->state=2;
+                    std::fprintf(stderr,"[lab][death watchdog] resume=%s\n",app.LevelName());
+                }
             }else if(current==app.frontend && app.frontend && app.frontend->started && now-contextSince>1000000 && !app.LevelName()[0]){
                 if(Advance(app,"frontend_after_death")){
                     app.RequestContext("Ingame",0);

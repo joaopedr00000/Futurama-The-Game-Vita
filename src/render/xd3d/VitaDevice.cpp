@@ -159,6 +159,13 @@ struct D3D11Device::Impl {
     std::vector<u16> indices;
     std::vector<u8> rgba;
     unsigned enabledLights=0;
+    std::array<u32,23> rasterKey{};
+    bool rasterValid=false;
+    unsigned rasterHits=0,rasterMisses=0;
+    GLuint boundFbo=~GLuint(0);
+    unsigned fboHits=0,fboMisses=0;
+    void InvalidateRaster(){rasterValid=false;boundFbo=~GLuint(0);}
+    std::vector<std::array<float,3>> positions3;
     struct CombinerState { std::array<u32,9> key{};bool valid=false; };
     CombinerState combiner[2];
     unsigned combinerHits=0,combinerMisses=0;
@@ -187,9 +194,10 @@ struct D3D11Device::Impl {
     Filter filter=Filter::Linear;
     GLuint GetTexture(Resource* r) {
         if(!r || !r->refs) return 0;
-        if(r->rendered) return Target(r).id;
+        if(r->rendered) {boundFbo=~GLuint(0);return Target(r).id;}
         auto& t=tex[r];
         if(t.id&&t.rev==r->revision) {++vita_diag::hits;return t.id;}
+        boundFbo=~GLuint(0);
         VD_SCOPE(Texture);
         auto fail=[&](const char* why){vita_diag::Error("texture",r->id.c_str(),why);return GLuint(0);};
         size_t uploaded=0;
@@ -278,10 +286,12 @@ struct D3D11Device::Impl {
     Resource* Bind(Resource* r) {
         if(!r) return nullptr;
         if(r->parent) r=r->parent;
-        glBindFramebuffer(GL_FRAMEBUFFER,r == screen ? 0 : Target(r).fbo);
+        const GLuint fbo=r==screen?0:Target(r).fbo;
+        if(boundFbo!=fbo){glBindFramebuffer(GL_FRAMEBUFFER,fbo);boundFbo=fbo;++fboMisses;}else ++fboHits;
         return r;
     }
     void Sweep() {
+        boundFbo=~GLuint(0);
         for(auto i=tex.begin();i!=tex.end();) {
             if(i->first->refs){++i;continue;}
             auto& t=i->second;
@@ -319,6 +329,7 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
 }
 void D3D11Device::LogResources() const {
     std::fprintf(stderr,"[diag][combiner_cache] cumulative_hits=%u cumulative_misses=%u\n",impl_->combinerHits,impl_->combinerMisses);
+    std::fprintf(stderr,"[diag][raster_cache] hits=%u misses=%u fbo_hits=%u fbo_misses=%u\n",impl_->rasterHits,impl_->rasterMisses,impl_->fboHits,impl_->fboMisses);
     uint64_t live[6]{}, dead[6]{};
     unsigned count[6]{};
     for(const auto& ptr:resources_){
@@ -327,7 +338,7 @@ void D3D11Device::LogResources() const {
     }
     constexpr const char* names[]={"vertex","index","texture","surface","palette","cube"};
     for(unsigned k=0;k<6;++k)std::fprintf(stderr,"[diag][resource_ram] type=%s handles=%u live_capacity=%llu dead_capacity=%llu\n",names[k],count[k],(unsigned long long)live[k],(unsigned long long)dead[k]);
-    std::fprintf(stderr,"[diag][gpu_objects] texture_cache=%u staging_capacity=%u\n",unsigned(impl_->tex.size()),unsigned(impl_->positions.capacity()*sizeof(impl_->positions[0])+impl_->colors.capacity()*sizeof(impl_->colors[0])+impl_->normals.capacity()*sizeof(impl_->normals[0])+impl_->uv.capacity()*sizeof(impl_->uv[0])+impl_->uv1.capacity()*sizeof(impl_->uv1[0])+impl_->indices.capacity()*sizeof(u16)+impl_->rgba.capacity()));
+    std::fprintf(stderr,"[diag][gpu_objects] texture_cache=%u staging_capacity=%u\n",unsigned(impl_->tex.size()),unsigned(impl_->positions.capacity()*sizeof(impl_->positions[0])+impl_->positions3.capacity()*sizeof(impl_->positions3[0])+impl_->colors.capacity()*sizeof(impl_->colors[0])+impl_->normals.capacity()*sizeof(impl_->normals[0])+impl_->uv.capacity()*sizeof(impl_->uv[0])+impl_->uv1.capacity()*sizeof(impl_->uv1[0])+impl_->indices.capacity()*sizeof(u16)+impl_->rgba.capacity()));
 }
 void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;}
 void D3D11Device::SetFilter(Filter f){impl_->filter=f;}
@@ -335,6 +346,7 @@ void D3D11Device::SetRenderScale(double f){impl_->scale=f>0?f:1;}
 double D3D11Device::RenderScale()const{return impl_->scale;}
 void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z,u32 stencil){
     if(!impl_->ready)return;
+    impl_->InvalidateRaster();
     auto* r=impl_->Bind(renderTarget);if(!r)return;
     float c[4];Color(color,c);glClearColor(c[0],c[1],c[2],c[3]);
     glClearDepthf(z);glClearStencil(stencil);glDepthMask(GL_TRUE);glStencilMask(255);
@@ -362,6 +374,7 @@ void D3D11Device::Swap(u32){
     // The back buffer is vitaGL's display surface. No screen-sized FBO or blit.
     glBindFramebuffer(GL_FRAMEBUFFER,0);
     vglSwapBuffers(GL_FALSE);
+    impl_->InvalidateRaster();
     for(auto& state:impl_->combiner)state.valid=false;
     impl_->Sweep();
 }
@@ -392,7 +405,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const auto* surface=renderTarget && renderTarget->parent ? renderTarget->parent : renderTarget;
     const float dx=screenSpaceOffset[0]+0.53125f*(surface==d.screen ? float(surface->width)/d.width : 1.f);
     const float dy=screenSpaceOffset[1]+0.53125f*(surface==d.screen ? float(surface->height)/d.height : 1.f);
-    d.positions.resize(n);
+    if(rhw)d.positions.resize(n);else d.positions3.resize(n);
     d.colors.resize(n);
     if(lit) d.normals.resize(n);
     const auto* ts1=textureState[1];
@@ -417,11 +430,10 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
     { VD_SCOPE(Pack);
     for(u32 i=0;i<n;++i){
-        auto* pos=d.positions[i].data();
+        auto* pos=rhw?d.positions[i].data():d.positions3[i].data();
         auto* color=d.colors[i].data();
         const u8* p=streamSource->data.data()+size_t(lo+i)*streamStride;
         std::memcpy(pos,p,rhw?16:12);p+=rhw?16:12;
-        if(!rhw)pos[3]=1;
         if(fvf&32)p+=4;
         const u8* normal=p;
         if(hasN){if(lit) std::memcpy(d.normals[i].data(),p,12);p+=12;}
@@ -496,6 +508,13 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glViewport(vp.x1,d.Height(target)-vp.y2,vp.x2-vp.x1,vp.y2-vp.y1);
     glDepthRangef(viewport.MinZ,viewport.MaxZ);
     auto* rs=renderState;
+    const std::array<u32,23> raster={rs[RS_ZENABLE],rs[RS_ZWRITEENABLE],rs[RS_ZFUNC],u32(rhw),
+        rs[RS_SOLIDOFFSETENABLE],rs[RS_POLYGONOFFSETZSLOPESCALE],rs[RS_POLYGONOFFSETZOFFSET],
+        rs[RS_ALPHABLENDENABLE],rs[RS_SRCBLEND],rs[RS_DESTBLEND],rs[RS_ALPHATESTENABLE],rs[RS_ALPHAFUNC],rs[RS_ALPHAREF],
+        rs[RS_CULLMODE],rs[RS_FRONTFACE],rs[RS_STENCILENABLE],rs[RS_STENCILFUNC],rs[RS_STENCILREF],rs[RS_STENCILMASK],
+        rs[RS_STENCILWRITEMASK],rs[RS_STENCILFAIL],rs[RS_STENCILZFAIL],rs[RS_STENCILPASS]};
+    if(!d.rasterValid||d.rasterKey!=raster){
+    d.rasterKey=raster;d.rasterValid=true;++d.rasterMisses;
     Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);glDepthFunc(Compare(rs[RS_ZFUNC]));
     const bool bias=!rhw && rs[RS_SOLIDOFFSETENABLE];
     Enable(GL_POLYGON_OFFSET_FILL,bias);
@@ -507,6 +526,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     Enable(GL_STENCIL_TEST,rs[RS_STENCILENABLE]);glStencilFunc(Compare(rs[RS_STENCILFUNC]),rs[RS_STENCILREF],rs[RS_STENCILMASK]);
     glStencilMask(rs[RS_STENCILWRITEMASK]);
     glStencilOp(Stencil(rs[RS_STENCILFAIL]),Stencil(rs[RS_STENCILZFAIL]),Stencil(rs[RS_STENCILPASS]));
+    }else ++d.rasterHits;
     glBlendEquation(BlendEquation(rs[RS_BLENDOP]));
     const u32 cw=rs[RS_COLORWRITEENABLE];
     glColorMask((cw&0x10000)!=0,(cw&0x100)!=0,(cw&1)!=0,(cw&0x1000000)!=0);
@@ -574,7 +594,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(tex&&tc){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,Address(textureState[0][TSS_ADDRESSU]));
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,Address(textureState[0][TSS_ADDRESSV]));
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
-    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(4,GL_FLOAT,0,d.positions.data());
+    glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(rhw?4:3,GL_FLOAT,0,rhw?static_cast<const void*>(d.positions.data()):static_cast<const void*>(d.positions3.data()));
     glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,d.colors.data());
     if(tex&&tc){
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);

@@ -28,7 +28,7 @@ def check(path, titleid, lab):
             assert data.startswith(b"\x89PNG\r\n\x1a\n"), name
         meta = sfo(z.read("sce_sys/param.sfo"))
         assert meta["TITLE_ID"] == titleid, meta
-        assert meta["APP_VER"] == "00.13", meta
+        assert meta["APP_VER"] == "00.14", meta
         assert meta["ATTRIBUTE2"] == 12, meta
         eboot = z.read("eboot.bin")
         assert len(eboot) > 10000

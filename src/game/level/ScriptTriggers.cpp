@@ -1,5 +1,8 @@
 // The level scripts' trigger objects; see ScriptTriggers.h and docs/analysis/script_triggers.md (section numbers).
 #include "game/level/ScriptTriggers.h"
+#ifdef FUT_VITA
+#include <psp2/kernel/processmgr.h>
+#endif
 
 #include "core/CrtString.h"
 #include "core/memory/MemoryManager.h"
@@ -289,7 +292,10 @@ void ScriptTriggers::Refresh(ScriptTrigger& t) {      // orig: vf08 (2.3)
     }
 }
 
-void ScriptTriggers::RunTest(ScriptTrigger& t) {      // orig: vf04 (2.5)
+void ScriptTriggers::RunTest(ScriptTrigger& t) {
+#ifdef FUT_VITA
+    if(labObserveScriptPolls){t.labPollUs=sceKernelGetProcessTimeWide();++t.labPollCount;}
+#endif      // orig: vf04 (2.5)
     TriggerManager& tm = *level_.triggers;
     Player* pl = level_.player;                       // orig: S+0x94
     switch (t.kind) {

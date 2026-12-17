@@ -31,6 +31,9 @@ struct KindScope {
 inline std::array<unsigned,unsigned(DrawKind::Count)> drawKinds{};
 inline std::array<uint64_t,2048> materialTable{};
 inline unsigned repeatedMaterials=0,materialOverflow=0;
+inline std::array<unsigned,9> meshReasons{}; // hit, cold, conflict, changed, special, small, large, disabled, stencil
+inline std::array<unsigned,5> stateWriteKinds{}; // enable, pointer, texture, viewport/depth, light/fog
+inline unsigned mergedMeshes=0,mergedBatches=0,mergeFallbacks=0,sortedObjects=0,nonzeroPixelShader=0;
 inline unsigned passOrdinal=0,cullVisited=0,cullRejected=0,uiPipelineCreates=0;
 inline std::array<unsigned,unsigned(DrawKind::Count)> laterPasses{},adjacentCandidates{};
 inline uint64_t previousBatchKey=0;
@@ -62,7 +65,7 @@ struct Scope {
     explicit Scope(Phase phase):p(phase),start(0),sampled(verbose||((p!=Draw&&p!=Pack&&p!=Submit&&p!=PipelineBuild&&p!=PipelinePass&&p!=GeometryBuffers&&p!=DrawAudit))||frame%8==0){if(sampled)start=Now();}
     ~Scope(){ if(!sampled)return;const auto us=Now()-start; for(auto* s:{&stats[p],&frameStats[p]}) {s->total+=us;s->max=std::max(s->max,us);++s->count;} }
 };
-inline void Begin(unsigned n){frame=n;drawKinds.fill(0);laterPasses.fill(0);adjacentCandidates.fill(0);previousBatchKey=0;previousBatchKind=DrawKind::Unknown;repeatedMaterials=materialOverflow=cullVisited=cullRejected=uiPipelineCreates=0;if(drawAudit)materialTable.fill(0);if(verbose||frame%8==0)++sampledFrames;for(auto& s:frameStats)s={};}
+inline void Begin(unsigned n){frame=n;meshReasons.fill(0);stateWriteKinds.fill(0);mergedMeshes=mergedBatches=mergeFallbacks=sortedObjects=nonzeroPixelShader=0;drawKinds.fill(0);laterPasses.fill(0);adjacentCandidates.fill(0);previousBatchKey=0;previousBatchKind=DrawKind::Unknown;repeatedMaterials=materialOverflow=cullVisited=cullRejected=uiPipelineCreates=0;if(drawAudit)materialTable.fill(0);if(verbose||frame%8==0)++sampledFrames;for(auto& s:frameStats)s={};}
 inline void Error(const char* kind,const char* name,const char* reason,int code=0){
     ++errors;
     // Avoid a failing draw flooding synchronous storage writes. Full detail opt-in.

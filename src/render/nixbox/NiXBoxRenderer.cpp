@@ -93,6 +93,9 @@ NiXBoxRenderer::NiXBoxRenderer(XD3DDevice& device) : d3d_(device) {
     // the factory 0x0014C200 then: 0x0015B690 the texture pipeline manager (+0x5C8)
     pipeline_ = std::make_unique<NiXBoxTexturePipeline>(d3d_, *state_, *textures_);
     NotPorted("NiXBoxRenderer factory 0x0014C200: the pixel shader 0x001477D0, the default camera data");
+#ifdef FUT_VITA
+    std::fprintf(stderr,"[renderer][shader] factory limitation only; runtime nonzero shader draws counted separately\n");
+#endif
 }
 
 bool NiXBoxRenderer::PrecacheTexture(ni::NiSourceTexture& texture) {   // orig: 0x001473E0
@@ -120,6 +123,9 @@ void NiXBoxRenderer::PurgeTexture(const ni::NiTexture& texture) {   // orig: 0x0
 }
 
 NiXBoxRenderer::~NiXBoxRenderer() {
+#ifdef FUT_VITA
+    if(mergeVB_)d3d_.Release(mergeVB_);if(mergeIB_)d3d_.Release(mergeIB_);
+#endif
     // (the groups go first: renderer data that outlives the renderer is left without a group, see ~NiXBoxGeometryGroup)
     for (auto& bucket : pending_) bucket.clear();
     groups_.clear();
@@ -308,6 +314,9 @@ bool NiXBoxRenderer::Accumulator::RegisterObject(ni::NiGeometry& geometry) {   /
 void NiXBoxRenderer::Accumulator::FinishAccumulating(ni::NiCamera& cam) {   // orig: 0x0002A590
     if (!camera) return;
     NiXBoxRenderer& r = renderer;
+#ifdef FUT_VITA
+    r.FlushOpaque(cam);
+#endif
     for (ni::NiGeometry* g : unsorted) r.RenderImmediate(*g, cam);   // (with the entry's cull mask)
     unsorted.clear();                                 // +0x38 = +0x3C = 0
     // orig: NiClusterAccumulator::FinishAccumulating 0x0010ED00: the sorter at +0x10 (vtable 0x002AAC90; its +4 is
@@ -353,6 +362,114 @@ void NiXBoxRenderer::RenderImmediate(ni::NiGeometry& geometry, const ni::NiCamer
     accumulator_ = saved;
 }
 
+#ifdef FUT_VITA
+namespace {
+bool SameBatchProperties(const ni::NiGeometry& a,const ni::NiGeometry& b){
+    if(a.effectState.Get()!=b.effectState.Get())return false;
+    for(unsigned k=0;k<ni::NiPropertyState::kCount;++k)
+        if(a.propertyState->slot[k].Get()!=b.propertyState->slot[k].Get())return false;
+    return true;
+}
+bool SameBatchTransform(const ni::NiTransform& a,const ni::NiTransform& b){
+    return a.scale==b.scale&&std::memcmp(&a.rotate,&b.rotate,sizeof a.rotate)==0&&
+        a.translate.x==b.translate.x&&a.translate.y==b.translate.y&&a.translate.z==b.translate.z;
+}
+}
+bool NiXBoxRenderer::CanQueueOpaque(const ni::NiGeometry& g)const{
+    if(!inScene_||current_!=&backBuffer_||!g.propertyState||g.controller||ni::g_outlineScratch||
+       !dynamic_cast<const ni::NiTriShape*>(&g)||!dynamic_cast<const ni::NiTriShapeData*>(g.modelData.Get()))return false;
+    const auto& p=*g.propertyState;
+    using S=ni::NiPropertyState;
+    auto* a=static_cast<const ni::NiAlphaProperty*>(p.slot[S::kAlpha].Get());
+    auto* z=static_cast<const ni::NiZBufferProperty*>(p.slot[S::kZBuffer].Get());
+    auto* st=static_cast<const ni::NiStencilProperty*>(p.slot[S::kStencil].Get());
+    auto* t=static_cast<const ni::NiTexturingProperty*>(p.slot[S::kTexturing].Get());
+    if(!a||(a->flags&0x201)||!z||(z->flags&3)!=3||(st&&st->enabled)||(t&&t->hasMultiTexture)||
+       dynamic_cast<const NiXBoxPipelineProperty*>(p.slot[S::kRendererSpecific].Get())||
+       (g.effectState&&g.effectState->anyTextureEffect))return false;
+    if(t&&t->HasMap(0)&&dynamic_cast<const ni::NiRenderedTexture*>(t->maps[0].textureObj.Get()))return false;
+    return g.modelData->vertexCount>0&&g.modelData->vertexCount<=4096;
+}
+bool NiXBoxRenderer::MergeOpaque(ni::NiGeometry* const* list,size_t count){
+    if(count<2)return false;
+    const auto& first=*list[0];const auto layout=Layout(*first.modelData);
+    unsigned vertices=0,indices=0;
+    for(size_t i=0;i<count;++i){
+        const auto& g=*list[i];const auto* data=static_cast<const ni::NiTriShapeData*>(g.modelData.Get());
+        const auto l=Layout(*data);
+        if(!SameBatchProperties(first,g)||!SameBatchTransform(first.world,g.world)||l.fvf!=layout.fvf||l.stride!=layout.stride||
+           data->textureSets!=first.modelData->textureSets||!data->triangleCount||
+           data->triangleList.size()<size_t(data->triangleCount)*3)return false;
+        vertices+=data->vertexCount;indices+=unsigned(data->triangleCount)*3;
+        if(vertices>4096||indices>24576)return false;
+    }
+    if(!mergeVB_)mergeVB_=d3d_.CreateVertexBuffer2(0);
+    if(!mergeIB_)mergeIB_=d3d_.CreateIndexBuffer2(0);
+    if(!mergeVB_||!mergeIB_)return false;
+    mergeVB_->data.resize(size_t(vertices)*layout.stride);
+    mergeIB_->data.resize(size_t(indices)*2);
+    unsigned vbase=0,ibase=0;
+    for(size_t i=0;i<count;++i){
+        auto& g=*list[i];auto& data=*g.modelData;
+        AddData(*unshared_,data);
+        auto* rd=static_cast<NiGeometryBufferData*>(data.rendererData.get());
+        if(!rd||!UpdateBuffers(*rd,data,g.skinInstance.Get())||!rd->chip||!rd->chip->vb||!rd->ib||!rd->hasIndices||
+           rd->stride!=layout.stride||rd->fvf!=layout.fvf||rd->indexCount!=unsigned(static_cast<ni::NiTriShapeData&>(data).triangleCount)*3)return false;
+        const size_t off=size_t(rd->baseVertex)*rd->stride,bytes=size_t(data.vertexCount)*rd->stride;
+        if(off>rd->chip->vb->data.size()||bytes>rd->chip->vb->data.size()-off||rd->ib->data.size()<size_t(rd->indexCount)*2)return false;
+        std::memcpy(mergeVB_->data.data()+size_t(vbase)*layout.stride,rd->chip->vb->data.data()+off,bytes);
+        for(unsigned j=0;j<rd->indexCount;++j){
+            u16 k;std::memcpy(&k,rd->ib->data.data()+size_t(j)*2,2);if(k>=data.vertexCount)return false;
+            const u16 rebased=u16(vbase+k);std::memcpy(mergeIB_->data.data()+size_t(ibase+j)*2,&rebased,2);
+        }
+        vbase+=data.vertexCount;ibase+=rd->indexCount;
+    }
+    // Use the same material pipeline, same transforms, and original deformed
+    // vertex bytes. No GPU state hashing used as a correctness predicate.
+    NiVBChip chip{};chip.vb=mergeVB_;chip.size=u32(mergeVB_->data.size());
+    NiGeometryBufferData rd{};rd.flags=1u|(u32(first.modelData->textureSets)<<24);rd.fvf=layout.fvf;rd.stride=layout.stride;
+    rd.vertexCount=vertices;rd.chip=&chip;rd.indexCount=indices;rd.ib=mergeIB_;rd.hasIndices=true;
+    rd.primitive=PT_TRIANGLELIST;rd.primitiveCount=indices/3;rd.stripCount=1;
+    propertyState=first.propertyState.Get();effectState=first.effectState.Get();
+    vita_diag::KindScope kind(first.skinInstance?vita_diag::DrawKind::Character:vita_diag::DrawKind::Rigid);
+    DrawGeometry(nullptr,nullptr,first.world,rd);
+    vita_diag::mergedMeshes+=unsigned(count);++vita_diag::mergedBatches;
+    return true;
+}
+void NiXBoxRenderer::FlushOpaque(const ni::NiCamera& cam){
+    auto& q=acc_.opaque;if(q.empty())return;
+    auto* scratch=ni::g_outlineScratch;ni::g_outlineScratch=nullptr;
+    auto* savedProps=propertyState;auto* savedEffects=effectState;
+    const bool sorting=vita_bench::config.variant==vita_bench::Variant::OpaqueSort;
+    if(sorting){
+        // Experimental: only contiguous opaque, depth-tested/written runs.
+        // Stable sort by property identity, then effect identity. No alpha
+        // geometry or projected textures are reordered.
+        std::stable_sort(q.begin(),q.end(),[](const ni::NiGeometry* a,const ni::NiGeometry* b){
+            for(unsigned k=0;k<ni::NiPropertyState::kCount;++k){
+                const void* x=a->propertyState->slot[k].Get();const void* y=b->propertyState->slot[k].Get();
+                if(x!=y)return std::less<const void*>{}(x,y);
+            }
+            return std::less<const void*>{}(a->effectState.Get(),b->effectState.Get());
+        });
+        vita_diag::sortedObjects+=unsigned(q.size());
+    }
+    for(size_t i=0;i<q.size();){
+        size_t end=i+1;
+        if(!sorting){
+            const auto l=Layout(*q[i]->modelData);unsigned n=q[i]->modelData->vertexCount;
+            while(end<q.size()&&SameBatchProperties(*q[i],*q[end])&&SameBatchTransform(q[i]->world,q[end]->world)&&
+                  bool(q[i]->skinInstance)==bool(q[end]->skinInstance)&&Layout(*q[end]->modelData).fvf==l.fvf&&
+                  n+q[end]->modelData->vertexCount<=4096){n+=q[end]->modelData->vertexCount;++end;}
+        }
+        if(end-i>1&&MergeOpaque(q.data()+i,end-i)){i=end;continue;}
+        if(end-i>1)++vita_diag::mergeFallbacks;
+        for(;i<end;++i)RenderImmediate(*q[i],cam);
+    }
+    q.clear();propertyState=savedProps;effectState=savedEffects;ni::g_outlineScratch=scratch;
+}
+#endif
+
 // ---- display ---------------------------------------------------------------------------------------------------
 // A geometry displayed before any UpdateProperties reached it: an error (a game call site not ported; the original
 // would read a null +0xC0). Reported; it is drawn with the class-default property state (a UB guard, not the
@@ -364,8 +481,18 @@ void NiXBoxRenderer::EnsureRenderData(ni::NiGeometry& g) {
     g.propertyState = new ni::NiPropertyState;
 }
 
-void NiXBoxRenderer::DisplayTriShape(ni::NiGeometry& geometry, const ni::NiCamera&) {   // orig: 0x00116760
+void NiXBoxRenderer::DisplayTriShape(ni::NiGeometry& geometry, const ni::NiCamera& cam) {   // orig: 0x00116760
     EnsureRenderData(geometry);
+#ifdef FUT_VITA
+    if(accumulator_==&acc_&&acc_.camera&&vita_bench::config.enabled&&
+       (vita_bench::config.variant==vita_bench::Variant::MeshBatch||vita_bench::config.variant==vita_bench::Variant::OpaqueSort)){
+        if(CanQueueOpaque(geometry)){
+            if(acc_.opaque.size()>=32)FlushOpaque(cam);
+            acc_.opaque.push_back(&geometry);return;
+        }
+        FlushOpaque(cam);
+    }
+#endif
     propertyState = geometry.propertyState.Get();     // renderer +0xC / +0x10 = the geometry's +0xC0 / +0xC4
     effectState = geometry.effectState.Get();
     if (accumulator_ && accumulator_->RegisterObject(geometry)) return;   // 0x001401D0 (renderer+8 vf34)
@@ -381,7 +508,10 @@ void NiXBoxRenderer::DisplayTriShape(ni::NiGeometry& geometry, const ni::NiCamer
     }
 }
 
-void NiXBoxRenderer::DisplayParticles(ni::NiGeometry& particles, const ni::NiCamera&) {   // orig: 0x0010F8B0
+void NiXBoxRenderer::DisplayParticles(ni::NiGeometry& particles, const ni::NiCamera& cam) {
+#ifdef FUT_VITA
+    if(accumulator_==&acc_)FlushOpaque(cam);
+#endif   // orig: 0x0010F8B0
     EnsureRenderData(particles);
     propertyState = particles.propertyState.Get();    // renderer +0xC / +0x10 = the geometry's +0xC0 / +0xC4
     effectState = particles.effectState.Get();

@@ -252,18 +252,18 @@ struct D3D11Device::Impl {
     void Client(unsigned i,GLenum cap,bool enable){
         if((!stateCache&&!batch)||client[i]!=int(enable)){
             if(enable)glEnableClientState(cap);else glDisableClientState(cap);
-            client[i]=int(enable);++stateWrites;
+            client[i]=int(enable);++stateWrites;++vita_diag::stateWriteKinds[0];
         }else ++stateHits;
     }
     bool Pointer(unsigned i,const void* ptr,int size){
         if(stateCache&&pointerKnown[i]&&pointers[i]==ptr&&sizes[i]==size){++stateHits;return false;}
-        pointers[i]=ptr;sizes[i]=size;pointerKnown[i]=true;++stateWrites;return true;
+        pointers[i]=ptr;sizes[i]=size;pointerKnown[i]=true;++stateWrites;++vita_diag::stateWriteKinds[1];return true;
     }
     void TextureState(unsigned unit,GLuint id){
         const bool on=id!=0;
-        if((!stateCache&&!batch)||textureEnabled[unit]!=int(on)){Enable(GL_TEXTURE_2D,on);textureEnabled[unit]=int(on);++stateWrites;}
+        if((!stateCache&&!batch)||textureEnabled[unit]!=int(on)){Enable(GL_TEXTURE_2D,on);textureEnabled[unit]=int(on);++stateWrites;++vita_diag::stateWriteKinds[0];}
         else ++stateHits;
-        if(!stateCache||boundTex[unit]!=id){glBindTexture(GL_TEXTURE_2D,id);boundTex[unit]=id;++stateWrites;}
+        if(!stateCache||boundTex[unit]!=id){glBindTexture(GL_TEXTURE_2D,id);boundTex[unit]=id;++stateWrites;++vita_diag::stateWriteKinds[2];}
         else ++stateHits;
     }
     void ResetClient(){
@@ -637,7 +637,10 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const u32 texOffset=colorOffset+(hasD?4:0)+(hasS?4:0);
     const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
     std::array<u32,16> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
-    const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=24&&!renderState[RS_STENCILENABLE];
+    const bool fourWay=vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::Cache4Way;
+    const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=(fourWay?8u:24u)&&!renderState[RS_STENCILENABLE];
+    if(!useCache)++vita_diag::meshReasons[!d.cacheEnabled?7:!simple?4:renderState[RS_STENCILENABLE]?8:n<(fourWay?8u:24u)?5:6];
+    if(pixelShader)++vita_diag::nonzeroPixelShader;
     // Separate small, medium and large meshes so small draws cannot evict large ones.
     // Exact byte comparison remains mandatory (dynamic meshes share addresses).
     Impl::PackSlot* slot=nullptr;bool cached=false;
@@ -652,19 +655,22 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
         u32 hash=(reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^u32(n*2246822519u)^fvf^(stage<<5)^(second?0x40u:0);
         hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
-        const unsigned first=n<=64 ? (hash&127u)*2 :
-                             n<=256 ? 256+(hash&31u)*2 : 320+(hash&15u)*2;
-        auto& a=d.packCache[first];auto& b=d.packCache[first+1];
-        for(auto* candidate:{&a,&b}){
-            if(candidate->src==streamSource&&candidate->key==cacheKey&&candidate->original.size()==sourceBytes&&
-               std::memcmp(candidate->original.data(),source,sourceBytes)==0){slot=candidate;cached=true;break;}
+        const unsigned ways=fourWay?4:2;
+        const unsigned base=n<=64?0:n<=256?256:320;
+        const unsigned size=n<=64?256:n<=256?64:32;
+        const unsigned first=base+(hash&(size/ways-1))*ways;
+        Impl::PackSlot* matching=nullptr;Impl::PackSlot* empty=nullptr;Impl::PackSlot* oldest=&d.packCache[first];
+        for(unsigned i=0;i<ways;++i){
+            auto* candidate=&d.packCache[first+i];
+            if(candidate->src==streamSource&&candidate->key==cacheKey){
+                matching=candidate;
+                if(candidate->original.size()==sourceBytes&&std::memcmp(candidate->original.data(),source,sourceBytes)==0){slot=candidate;cached=true;break;}
+            }
+            if(!candidate->src&&!empty)empty=candidate;
+            if(u32(d.cacheClock-candidate->lastUse)>u32(d.cacheClock-oldest->lastUse))oldest=candidate;
         }
-        if(!slot){
-            if(a.src==streamSource&&a.key==cacheKey)slot=&a;
-            else if(b.src==streamSource&&b.key==cacheKey)slot=&b;
-            else if(!a.src)slot=&a;else if(!b.src)slot=&b;
-            else slot=u32(d.cacheClock-a.lastUse)>=u32(d.cacheClock-b.lastUse)?&a:&b;
-        }
+        if(!slot){slot=matching?matching:empty?empty:oldest;++vita_diag::meshReasons[matching?3:empty?1:2];}
+        else ++vita_diag::meshReasons[0];
         slot->lastUse=++d.cacheClock;
     }
     auto& arrays=slot?slot->p:d.scratch;
@@ -797,8 +803,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const std::array<u32,2> dk={std::bit_cast<u32>(viewport.MinZ),std::bit_cast<u32>(viewport.MaxZ)};
     // Keep stencil/projector and offscreen draws on the fully refreshed path.
     const bool constantCache=d.matrixCache && !projected && !rhw && target==d.screen && !renderState[RS_STENCILENABLE];
-    if(!constantCache||!d.viewportValid||d.viewportKey!=vk){glViewport(vk[0],vk[1],vk[2],vk[3]);d.viewportKey=vk;d.viewportValid=true;++d.stateWrites;}else ++d.stateHits;
-    if(!constantCache||!d.depthValid||d.depthKey!=dk){glDepthRangef(viewport.MinZ,viewport.MaxZ);d.depthKey=dk;d.depthValid=true;++d.stateWrites;}else ++d.stateHits;
+    if(!constantCache||!d.viewportValid||d.viewportKey!=vk){glViewport(vk[0],vk[1],vk[2],vk[3]);d.viewportKey=vk;d.viewportValid=true;++d.stateWrites;++vita_diag::stateWriteKinds[3];}else ++d.stateHits;
+    if(!constantCache||!d.depthValid||d.depthKey!=dk){glDepthRangef(viewport.MinZ,viewport.MaxZ);d.depthKey=dk;d.depthValid=true;++d.stateWrites;++vita_diag::stateWriteKinds[3];}else ++d.stateHits;
     auto* rs=renderState;
     const std::array<u32,25> raster={rs[RS_ZENABLE],rs[RS_ZWRITEENABLE],rs[RS_ZFUNC],u32(rhw),
         rs[RS_SOLIDOFFSETENABLE],rs[RS_POLYGONOFFSETZSLOPESCALE],rs[RS_POLYGONOFFSETZOFFSET],
@@ -837,7 +843,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         if(rhw)glLoadIdentity();else {glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);glMultMatrixf(&transforms[TS_WORLD].m[0][0]);}
     }else ++d.matrixHits;
     // Fixed-function approximation of the original material and world-space light state.
-    if(!constantCache||d.lightingState!=int(lit)){Enable(GL_LIGHTING,lit);d.lightingState=int(lit);++d.stateWrites;}else ++d.stateHits;
+    if(!constantCache||d.lightingState!=int(lit)){Enable(GL_LIGHTING,lit);d.lightingState=int(lit);++d.stateWrites;++vita_diag::stateWriteKinds[4];}else ++d.stateHits;
     if(lit){
         const std::array<u32,4> mk={rs[RS_AMBIENT],rs[RS_NORMALIZENORMALS],rs[RS_SPECULARENABLE],u32(vertexEmission)|(u32(vertexAmbient)<<1)|(u32(vertexDiffuse)<<2)};
         if(!d.lightMaterialValid||d.materialKey!=mk||std::memcmp(&d.cachedMaterial,&material,sizeof material)){
@@ -900,7 +906,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(lit&&d.Pointer(2,normalPtr,3))glNormalPointer(GL_FLOAT,0,normalPtr);
     const bool fog=!rhw&&rs[RS_FOGENABLE]&&rs[RS_FOGTABLEMODE];
     const std::array<u32,6> fk={u32(fog),rs[RS_FOGCOLOR],rs[RS_FOGTABLEMODE],rs[RS_FOGSTART],rs[RS_FOGEND],rs[RS_FOGDENSITY]};
-    if(!constantCache||!d.fogValid||d.fogKey!=fk){d.fogValid=true;d.fogKey=fk;++d.stateWrites;
+    if(!constantCache||!d.fogValid||d.fogKey!=fk){d.fogValid=true;d.fogKey=fk;++d.stateWrites;++vita_diag::stateWriteKinds[4];
     Enable(GL_FOG,fog);
     if(fog){
         float fc[4];Color(rs[RS_FOGCOLOR],fc);

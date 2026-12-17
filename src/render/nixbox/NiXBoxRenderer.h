@@ -199,6 +199,11 @@ private:
     ni::NiPointer<ni::NiPropertyState> screenTextureState_;
 #ifdef FUT_VITA
     std::shared_ptr<NiXBoxTexturePipeline> screenTexturePipeline_;
+    xd3d::Resource* mergeVB_=nullptr;
+    xd3d::Resource* mergeIB_=nullptr;
+    bool CanQueueOpaque(const ni::NiGeometry& g) const;
+    bool MergeOpaque(ni::NiGeometry* const* list,size_t count);
+    void FlushOpaque(const ni::NiCamera& camera);
 #endif
 
     // The game's NiAlphaAccumulator (vtable 0x0029521C), the renderer's own +8.
@@ -210,6 +215,9 @@ private:
         NiXBoxRenderer& renderer;
         // +0x08 / +0x14 = camera (also the sorter's camera: sorter +0x10 +4)
         bool unsortedFlag = true;                     // +0x28 (ctor 0x0002A4A0: 1)
+        #ifdef FUT_VITA
+        std::vector<ni::NiGeometry*> opaque;
+        #endif
         std::vector<ni::NiGeometry*> sorted;          // the list +0x0C (0x0002B0D0: appended)
         std::vector<ni::NiGeometry*> unsorted;        // the array +0x2C (0x0002AED0)
     };

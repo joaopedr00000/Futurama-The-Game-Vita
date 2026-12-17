@@ -11,7 +11,50 @@ static void skin_range_test(void){
     fut_skin_bone_range(v,0,3,w,4,sizeof(w[0]),4,m,m,t,(uint8_t*)b,0,12,1,3);
     for(unsigned i=0;i<9;++i)assert(a[i]==b[i]);
 }
+// Batch kernels
+static void batch_test(void){
+    uint16_t idx[41],dst[41];
+    int64_t src[41];
+    int32_t out[41];
+    for(unsigned i=0;i<41;++i){
+        idx[i]=(uint16_t)(i*1703);
+        src[i]=(int64_t)((int)i-20)*1234567;
+    }
+    src[0]=INT64_MIN;src[1]=INT64_MAX;
+    for(unsigned n=0;n<40;++n){
+        dst[n]=123;out[n]=456;
+        fut_rebase_indices(dst,idx+1,n,37);
+        for(unsigned i=0;i<n;++i)assert(dst[i]==(uint16_t)(idx[i+1]-37));
+        for(unsigned h=0;h<8;++h){
+            fut_mix_bin(out,src,n,h);
+            for(unsigned i=0;i<n;++i){
+                int64_t x=src[i]>>h;
+                assert(out[i]==(x < -8388608 ? -8388608 : x > 8388607 ? 8388607 : x));
+            }
+        }
+        assert(dst[n]==123&&out[n]==456);
+    }
+    float e[]={-.5f,.25f,.75f,1},a[]={1,.5f,2,1},l[]={.25f,.75f,1,1};
+    for(unsigned f=0;f<8;++f){
+        float c[40],ref[40];
+        for(unsigned i=0;i<40;++i)c[i]=ref[i]=i/40.f;
+        for(unsigned i=1;i<9;++i){
+            for(unsigned j=0;j<3;++j){
+                float* v=ref+4*i+j;
+                float x=(f&1?*v:e[j])+l[j]*(f&2?*v:a[j]);
+                *v=x<0?0:x>1?1:x;
+            }
+            if(!(f&4))ref[4*i+3]=.625f;
+        }
+        fut_ambient(c,1,9,e,a,l,.625f,f);
+        assert(!memcmp(c,ref,sizeof(c)));
+    }
+    float data[]={1,2,3,4,5,6},p[3],c[4],u[2],v[2];
+    fut_pack_xyz((uint8_t*)data,24,0,1,-1,-1,12,4,16,8,p,0,c,u,v,0);
+    assert(u[0]==4&&u[1]==0&&v[0]==5&&v[1]==6);
+}
 int main(void){
+    batch_test();
     skin_range_test();
     uint8_t src[64]={0};float p[3]={1,2,3},n[3]={0,1,0},u[2]={.5f,.75f},lut[256];uint32_t col=0x80402010;
     for(int i=0;i<256;++i)lut[i]=(float)i/255.f;

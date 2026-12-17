@@ -1,3 +1,4 @@
+#include "platform/vita/CpuKernels.h"
 // MCPX voice processor model; see Vp.h. Hardware hypotheses (L1-L10, docs/analysis/audio_port.md 5.4) are marked
 // where they are used; nothing else in the port depends on them.
 #include "audio/vp/Vp.h"
@@ -410,7 +411,7 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     }
 }
 
-void Vp::RenderFrame(Bins& out) {
+void Vp::RenderFrame(Bins& out, u32 outputBins) {
     std::array<std::array<s64, kFrame>, kBins> acc{};
     running_ = 0;
     for (u32 v = 0; v < kVoices; ++v) {
@@ -419,8 +420,15 @@ void Vp::RenderFrame(Bins& out) {
         if (voice.generation != runs_[v].generation || (voice.on && !voice.paused && !runs_[v].ended))
             RenderVoice(v, runs_[v], acc);
     }
-    for (u32 b = 0; b < kBins; ++b)
-        for (u32 i = 0; i < kFrame; ++i) out[b][i] = BinValue(acc[b][i], fe_.Headroom(b));
+    const u32 count = levels_ ? kBins : std::min(outputBins, kBins);
+    for (u32 b = 0; b < count; ++b) {
+        const auto shift = fe_.Headroom(b);
+#if defined(FUT_VITA) && defined(__ARM_NEON)
+        fut_mix_bin(out[b].data(), acc[b].data(), kFrame, shift);
+#else
+        for (u32 i = 0; i < kFrame; ++i) out[b][i] = BinValue(acc[b][i], shift);
+#endif
+    }
     if (levels_) {
         levels_->maxVoices = std::max(levels_->maxVoices, running_);
         for (u32 b = 0; b < kBins; ++b)

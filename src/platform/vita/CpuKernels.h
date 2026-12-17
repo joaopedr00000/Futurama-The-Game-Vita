@@ -5,6 +5,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+void fut_rebase_indices(uint16_t* dst,const uint16_t* src,unsigned n,uint16_t base);
+void fut_mix_bin(int32_t* dst,const int64_t* src,unsigned n,unsigned headroom);
+void fut_ambient(float* colors,unsigned begin,unsigned end,const float* emission,
+                 const float* material,const float* light,float alpha,unsigned flags);
 /* Exact bounds, arbitrary count and alignment, no read beyond input. */
 void fut_index_bounds(const uint16_t* p,unsigned n,uint16_t* lo,uint16_t* hi);
 /* All offsets are checked by the caller's FVF validation. -1 = absent. */

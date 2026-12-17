@@ -64,7 +64,7 @@ using AudioMutex = std::mutex;
 constexpr u32 kFrame = 32;                           // samples per VP / GP frame (48 kHz)
 // Shorter critical sections reduce game-thread blocking on the Vita audio callback.
 #ifdef FUT_VITA
-constexpr u32 kFramesPerChunk = 2;
+constexpr u32 kFramesPerChunk = 1;
 #else
 constexpr u32 kFramesPerChunk = 4;
 #endif                   // rendered under the lock (2.7 ms of audio)
@@ -172,7 +172,7 @@ struct SdlSoundBackend::Impl {
 #ifdef FUT_VITA
         for (u32 f = 0; f < frames; ++f, dst += kFrame * outChannels) {
             vp::Vp::Bins bins;
-            vpModel.RenderFrame(bins);
+            vpModel.RenderFrame(bins, 10); // MixVita consumes only bins 0..9.
             MixVita(bins, dst, outChannels);
         }
         return true;

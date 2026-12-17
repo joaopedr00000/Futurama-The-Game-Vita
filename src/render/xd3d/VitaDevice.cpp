@@ -169,7 +169,7 @@ struct D3D11Device::Impl {
     struct PackSlot {
         Packed p;
         Resource* src=nullptr;
-        std::array<u32,7> key{};
+        std::array<u32,16> key{};
         std::vector<u8> original;
         GLuint vbo=0;
         unsigned stable=0, vboBytes=0;
@@ -177,7 +177,7 @@ struct D3D11Device::Impl {
         std::array<size_t,5> offsets{};
     };
     Packed scratch;
-    std::array<PackSlot,64> packCache;
+    std::array<PackSlot,352> packCache;
     u32 cacheClock=0;
     struct IndexSlot {
         const u16* address=nullptr;
@@ -564,7 +564,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         else {
             fut_index_bounds(list,count,&mn,&mx);++d.indexMisses;
             if(ix){ix->address=list;ix->lo=mn;ix->hi=mx;ix->source.assign(list,list+count);ix->rebased.clear();
-                if(mn){ix->rebased.resize(count);for(u32 i=0;i<count;++i)ix->rebased[i]=u16(list[i]-mn);}}
+                if(mn){ix->rebased.resize(count);fut_rebase_indices(ix->rebased.data(),list,count,mn);}}
         }
         lo=u64(mn)+baseVertex;hi=u64(mx)+baseVertex;
     }
@@ -600,20 +600,32 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
                             && textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
-    const bool simple=!rhw&&!projected&&!video&&!(lighting&&!lit);
+    const bool simple=!rhw&&!projected&&!video;
+    const bool baked=lighting&&!lit;
+    const unsigned flags=vertexEmission | (vertexAmbient<<1) | (vertexDiffuse<<2);
     const u32 normalOffset=12+(fvf&32?4:0);
     const u32 colorOffset=normalOffset+(hasN?12:0);
     const u32 texOffset=colorOffset+(hasD?4:0)+(hasS?4:0);
     const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
-    const std::array<u32,7> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
+    std::array<u32,16> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
     const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=24&&!renderState[RS_STENCILENABLE];
-    // Two-way set associative: same bounded 64 slots, fewer collisions.
+    // Separate small, medium and large meshes so small draws cannot evict large ones.
     // Exact byte comparison remains mandatory (dynamic meshes share addresses).
     Impl::PackSlot* slot=nullptr;bool cached=false;
     const size_t sourceBytes=size_t(n)*streamStride;
     if(useCache){
-        const auto hash=(reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^u32(n*2246822519u)^fvf^(stage<<5)^(second?0x40u:0);
-        auto& a=d.packCache[(hash&31u)*2];auto& b=d.packCache[(hash&31u)*2+1];
+        if(baked){
+            cacheKey[7]=8|flags;
+            cacheKey[8]=renderState[RS_AMBIENT];
+            std::memcpy(cacheKey.data()+9,material.emissive,12);
+            std::memcpy(cacheKey.data()+12,material.ambient,12);
+            std::memcpy(cacheKey.data()+15,&material.diffuse[3],4);
+        }
+        u32 hash=(reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^u32(n*2246822519u)^fvf^(stage<<5)^(second?0x40u:0);
+        hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
+        const unsigned first=n<=64 ? (hash&127u)*2 :
+                             n<=256 ? 256+(hash&31u)*2 : 320+(hash&15u)*2;
+        auto& a=d.packCache[first];auto& b=d.packCache[first+1];
         for(auto* candidate:{&a,&b}){
             if(candidate->src==streamSource&&candidate->key==cacheKey&&candidate->original.size()==sourceBytes&&
                std::memcmp(candidate->original.data(),source,sourceBytes)==0){slot=candidate;cached=true;break;}
@@ -644,7 +656,10 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         fut_pack_xyz(source,streamStride,begin,end,lit?int(normalOffset):-1,hasD?int(colorOffset):-1,
             tc?int(texOffset+uvOffset):-1,4*std::min(2u,dims[stage]),second?int(texOffset+uvOffset1):-1,second?4*std::min(2u,dims[set1]):0,
             reinterpret_cast<float*>(arrays.positions3.data()),reinterpret_cast<float*>(arrays.normals.data()),reinterpret_cast<float*>(arrays.colors.data()),
-            reinterpret_cast<float*>(arrays.uv.data()),reinterpret_cast<float*>(arrays.uv1.data()),d.colorLut.data());return;
+            reinterpret_cast<float*>(arrays.uv.data()),reinterpret_cast<float*>(arrays.uv1.data()),d.colorLut.data());
+        if(baked)fut_ambient(reinterpret_cast<float*>(arrays.colors.data()),begin,end,
+            material.emissive,material.ambient,ambient,material.diffuse[3],flags);
+        return;
     }
     for(u32 i=begin;i<end;++i){
         auto* pos=rhw?arrays.positions[i].data():arrays.positions3[i].data();
@@ -718,7 +733,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     else if(list && lo!=baseVertex && !ix){
         d.indices.resize(count);
         const u16 shift=u16(lo-baseVertex);
-        for(u32 i=0;i<count;++i)d.indices[i]=u16(list[i]-shift);
+        fut_rebase_indices(d.indices.data(),list,count,shift);
     }
     const u16* retainedIndices=ix&&!ix->rebased.empty()?ix->rebased.data():list;
     // Create texture objects before binding the destination (FBO creation changes current target).

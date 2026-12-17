@@ -123,7 +123,8 @@ public:
     }
 
     // Mixes one 32-sample frame of every running voice into `bins` (cleared first; 24-bit two's complement).
-    void RenderFrame(Bins& bins);
+    // Only the requested prefix is written, unless collecting levels.
+    void RenderFrame(Bins& bins, u32 outputBins = kBins);
     // A non-looping voice that played past its end buffer offset (the hardware stops it; L8).
     bool Ended(u32 voice) const;
     // The voice's current sample position (integer part), as the hardware's CBO would read.

@@ -181,3 +181,17 @@ One persistent game-thread-owned pool with up to two worker threads: main core 0
 
 ## 00.29 — native mixer and mesh hot loops
 Retain 00.28 linker gap, native resolution, 30 cap, 60Hz simulation and multicore profile. The mixer now caches exact pitch steps, exact HRIR words/taps, and the current physical memory range with invalidation on every map/unmap. Active nonzero slots are prepared once per voice/frame instead of tested per sample. Preserve ADPCM, PCM, original filters, resampler, 48kHz and stream notifications. A bounded 50us scheduler delay before a mixer chunk only when the game is waiting for its mutex gives it an opportunity to acquire the lock; no samples are dropped. Render cache remains 64 entries and exact source comparisons, now two-way associative with age-based eviction. No new GPU passes, no extra retained VBOs. Host memory-map regression covers overlapping ranges, invalidation and partial reads. Hardware gain, core occupancy and peak memory still unmeasured; no automatic console connection. DMR request was refused in 00.27; actual fourth-core execution was observed. References: https://docs.vitasdk.org/group__SceThreadMgrUser.html ; https://github.com/Rinnegatamante/vitaGL ; https://www.psdevwiki.com/vita/Hardware .
+
+## 00.30 — CPU work per draw and audio block
+
+The 00.29 capture contained 639 frames in 27 gameplay-only windows at 11.63 FPS aggregate.
+Render averaged 61.7 ms including CPU preparation and waits. The 33.3 ms target requires
+a new hardware measurement. Resolution, graphics settings, simulation and cap are unchanged.
+
+The CPU mesh cache has 256 slots for up to 64 vertices, 64 for up to 256 and 32 for up
+to 768. Exact source comparisons remain mandatory. Ambient-only colors also key on
+material, global light and vertex source flags. C kernels handle fixed-size UV copies,
+ambient color and index rebasing. The Vita callback releases the lock every 32 samples
+and converts only the 10 bins read by MixVita. Level diagnostics still convert all 32.
+Compare perf_0030.csv with the same route using pack_sample_ms, mesh_hits/misses,
+audio_work_wait_ms, render_ms and frame time. Check sound continuity on hardware.

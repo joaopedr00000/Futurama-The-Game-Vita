@@ -3,6 +3,15 @@
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #endif
+static inline void pack_uv(float* dst,const uint8_t* p,unsigned bytes){
+    if(bytes==8){
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        vst1_u8((uint8_t*)dst,vld1_u8(p));
+#else
+        memcpy(dst,p,8);
+#endif
+    }else{dst[1]=0;memcpy(dst,p,4);}
+}
 void fut_pack_xyz(const uint8_t* src,unsigned stride,unsigned begin,unsigned end,
     int normal,int color,int uv0,unsigned uv0bytes,int uv1,unsigned uv1bytes,
     float* xyz,float* normals,float* rgba,float* st0,float* st1,const float* lut){
@@ -13,8 +22,8 @@ void fut_pack_xyz(const uint8_t* src,unsigned stride,unsigned begin,unsigned end
         float* d=rgba+4*i;
         if(color>=0){uint32_t a;memcpy(&a,p+color,4);d[0]=lut[(a>>16)&255];d[1]=lut[(a>>8)&255];d[2]=lut[a&255];d[3]=lut[a>>24];}
         else {d[0]=1;d[1]=1;d[2]=1;d[3]=1;}
-        if(uv0>=0){float* u=st0+2*i;u[1]=0;memcpy(u,p+uv0,uv0bytes);}
-        if(uv1>=0){float* u=st1+2*i;u[1]=0;memcpy(u,p+uv1,uv1bytes);}
+        if(uv0>=0)pack_uv(st0+2*i,p+uv0,uv0bytes);
+        if(uv1>=0)pack_uv(st1+2*i,p+uv1,uv1bytes);
     }
 }
 /* Rendering only. Single precision instead of emulated x87 accumulation.
@@ -103,4 +112,59 @@ void fut_index_bounds(const uint16_t* p,unsigned n,uint16_t* lo,uint16_t* hi){
 #endif
     for(;i<n;++i){uint16_t x=p[i];if(x<a)a=x;if(x>b)b=x;}
     *lo=a;*hi=b;
+}
+void fut_rebase_indices(uint16_t* dst,const uint16_t* src,unsigned n,uint16_t base){
+    unsigned i=0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const uint16x8_t shift=vdupq_n_u16(base);
+    for(;n-i>=8;i+=8)vst1q_u16(dst+i,vsubq_u16(vld1q_u16(src+i),shift));
+#endif
+    for(;i<n;++i)dst[i]=(uint16_t)(src[i]-base);
+}
+
+void fut_mix_bin(int32_t* dst,const int64_t* src,unsigned n,unsigned headroom){
+    unsigned i=0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const int64x2_t shift=vdupq_n_s64(-(int64_t)headroom);
+    const int32x4_t lo=vdupq_n_s32(-8388608),hi=vdupq_n_s32(8388607);
+    for(;n-i>=4;i+=4){
+        int32x2_t a=vqmovn_s64(vshlq_s64(vld1q_s64(src+i),shift));
+        int32x2_t b=vqmovn_s64(vshlq_s64(vld1q_s64(src+i+2),shift));
+        vst1q_s32(dst+i,vminq_s32(hi,vmaxq_s32(lo,vcombine_s32(a,b))));
+    }
+#endif
+    for(;i<n;++i){
+        int64_t x=src[i]>>headroom;
+        dst[i]=x < -8388608 ? -8388608 : x > 8388607 ? 8388607 : (int32_t)x;
+    }
+}
+
+// flags: vertex emission, ambient and diffuse alpha respectively.
+void fut_ambient(float* colors,unsigned begin,unsigned end,const float* emission,
+                 const float* material,const float* light,float alpha,unsigned flags){
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const float32x4_t e=vld1q_f32(emission),a=vld1q_f32(material),l=vld1q_f32(light);
+    const float32x4_t zero=vdupq_n_f32(0),one=vdupq_n_f32(1);
+    if(!flags){
+        float32x4_t c=vminq_f32(one,vmaxq_f32(zero,vaddq_f32(e,vmulq_f32(l,a))));
+        c=vsetq_lane_f32(alpha,c,3);
+        for(unsigned i=begin;i<end;++i)vst1q_f32(colors+4*i,c);
+        return;
+    }
+    for(unsigned i=begin;i<end;++i){
+        float32x4_t v=vld1q_f32(colors+4*i);
+        float32x4_t c=vaddq_f32(flags&1?v:e,vmulq_f32(l,flags&2?v:a));
+        c=vminq_f32(one,vmaxq_f32(zero,c));
+        vst1q_f32(colors+4*i,flags&4?vsetq_lane_f32(vgetq_lane_f32(v,3),c,3):vsetq_lane_f32(alpha,c,3));
+    }
+#else
+    for(unsigned i=begin;i<end;++i){
+        float* v=colors+4*i;
+        for(unsigned j=0;j<3;++j){
+            float x=(flags&1?v[j]:emission[j])+light[j]*(flags&2?v[j]:material[j]);
+            v[j]=x<0?0:x>1?1:x;
+        }
+        if(!(flags&4))v[3]=alpha;
+    }
+#endif
 }

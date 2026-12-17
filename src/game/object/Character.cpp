@@ -380,7 +380,11 @@ void Character::AddDefSequences() {                   // orig: 0x0003DEA0
 }
 
 void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
-    if (!model || !shadowCamera || !draw) {
+    if (!model || !shadowCamera || !draw
+#ifdef FUT_VITA
+        || !node || !shadowEffect || !std::isfinite(node->worldBound.radius) || node->worldBound.radius<=0.0001f
+#endif
+        ) {
         if (shadowEffect) shadowEffect->switchOn = false;   // 0x0003C05E: +0x5A0 +0xC0 = 0
         return;
     }
@@ -406,7 +410,20 @@ void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
     if (shadowTexture) {
         ni::NiRenderer* r = level.renderer;           // App->vf14() (AddRef; the original does not test it)
         if (r) {
+#ifdef FUT_VITA
+            if(!r->SetRenderTarget(shadowTexture.Get())){
+                if(shadowEffect)shadowEffect->switchOn=false;
+                if(envEffect)envEffect->switchOn=true;
+                static unsigned failures=0;
+                if(failures++<8)std::fprintf(stderr,"[shadow][render target rejected] character caster skipped\n");
+                return;
+            }
+            // A complete white clear followed by a fixed inset silhouette.
+            // Reset the port before clear, not after it.
+            cam.port[0]=0.f;cam.port[1]=1.f;cam.port[2]=1.f;cam.port[3]=0.f;
+#else
             r->SetRenderTarget(shadowTexture.Get());  // vf3C
+#endif
             ni::NiAccumulator* saved = r->GetAccumulator();   // renderer +8 (AddRef'd)
             const ni::NiPoint3 fog = level.camera ? level.camera->fogColor : ni::NiPoint3{};   // (S+0x8C) 0x00034500
             r->SetBackgroundColor({1.0f, 1.0f, 1.0f});   // vf6C
@@ -422,6 +439,12 @@ void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
             r->DisplayFrame();                        // 0x000FEF50: vf40 (a rendered texture is not presented)
             r->SetAccumulator(saved);                 // 0x00153490
             r->SetRenderTarget(nullptr);              // vf3C(0): the back buffer
+#ifdef FUT_VITA
+            static unsigned shadowReports=0;
+            if(shadowReports++<12)
+                std::fprintf(stderr,"[shadow][character] silhouette=128x128 radius=%.3f pos=%.3f,%.3f,%.3f effects_suppressed=1\n",
+                    double(node->worldBound.radius),double(p.x),double(p.y),double(p.z));
+#endif
             r->SetBackgroundColor({fog.x, fog.y, fog.z});   // vf6C
             // (+0x15C released)
         }
@@ -501,8 +524,20 @@ bool MasterPropertyAccumulator::RegisterObject(ni::NiGeometry& geometry) {   // 
     r->SetAccumulator(nullptr);                       // renderer +8 released and cleared
     ni::NiDynamicEffectState* effects = r->effectState;   // +0x10 saved and cleared (the display sets it again)
     r->effectState = nullptr;
+#ifdef FUT_VITA
+    // DisplayTriShape reloads geometry.effectState, so clearing only the
+    // renderer's pointer is ineffective. Hold a strong reference and
+    // suppress the actual source for the silhouette draw. This prevents
+    // projected textures (including the target itself) and room lights
+    // from contaminating the character's shadow mask.
+    ni::NiPointer<ni::NiDynamicEffectState> savedGeometryEffects=geometry.effectState;
+    geometry.effectState=nullptr;
+#endif
     if (auto* shape = dynamic_cast<ni::NiTriShape*>(&geometry)) r->DisplayTriShape(*shape, *camera);   // vf84
     else NotPorted("MasterPropertyAccumulator: the display of a geometry class other than NiTriShape");
+#ifdef FUT_VITA
+    geometry.effectState=savedGeometryEffects;
+#endif
     r->effectState = effects;
     r->SetAccumulator(this);                          // +8 = this
     swap(ps);

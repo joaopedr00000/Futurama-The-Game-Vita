@@ -536,6 +536,21 @@ void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;impl_->Inva
 void D3D11Device::SetFilter(Filter f){impl_->filter=f;}
 void D3D11Device::SetRenderScale(double f){impl_->scale=f>0?f:1;}
 double D3D11Device::RenderScale()const{return impl_->scale;}
+void D3D11Device::SetRenderTarget(Resource* color,Resource* depth){
+    // Character silhouettes are 128x128 rendered textures. Finish that
+    // offscreen scene once before the game uses its texture as a projector.
+    // No per-draw waits and no forced wait on ordinary screen rendering.
+    auto* prior=renderTarget&&renderTarget->parent?renderTarget->parent:renderTarget;
+    auto* next=color&&color->parent?color->parent:color;
+    if(impl_->ready&&prior&&prior!=next&&prior->rendered&&prior->width==128&&prior->height==128){
+        static const bool asyncShadow=vita_bench::HasFile("ux0:data/futurama/shadow_async");
+        if(!asyncShadow){VD_SCOPE(GpuDrainWait);glFinish();}
+        impl_->ResetClient();impl_->InvalidateState();
+        static unsigned reports=0;
+        if(reports++<12)std::fprintf(stderr,"[shadow][target] completed 128x128 sync=%d\n",int(!asyncShadow));
+    }
+    XD3DDevice::SetRenderTarget(color,depth);
+}
 void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z,u32 stencil){
     if(!impl_->ready)return;
     impl_->CheckExternal();if(impl_->batch)impl_->ResetClient();impl_->InvalidateRaster();
@@ -804,8 +819,18 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     // Create texture objects before binding the destination (FBO creation changes current target).
     glActiveTexture(GL_TEXTURE0);
     glClientActiveTexture(GL_TEXTURE0);
-    GLuint tex=uv0 && textureState[0][TSS_COLOROP]!=1 ? d.GetTexture(textures[0]) : 0;
-    GLuint tex1=tex && second ? d.GetTexture(textures[1]) : 0;
+    // Sampling the active render target is undefined. Never let a stale
+    // projected stage read the silhouette that is currently being written.
+    auto sampleTexture=[&](Resource* texture)->GLuint{
+        if(texture&&texture==surface){
+            static unsigned reports=0;
+            if(reports++<16)std::fprintf(stderr,"[shadow][feedback blocked] target=%s\n",texture->id.c_str());
+            return 0;
+        }
+        return d.GetTexture(texture);
+    };
+    GLuint tex=uv0 && textureState[0][TSS_COLOROP]!=1 ? sampleTexture(textures[0]) : 0;
+    GLuint tex1=tex && second ? sampleTexture(textures[1]) : 0;
     // Texture creation binds unit 0; restore actual binding before applying
     // cached state. A target allocation can also disturb framebuffer state.
     if(second){d.boundTex[0]=~GLuint(0);}

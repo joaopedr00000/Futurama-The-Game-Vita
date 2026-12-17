@@ -52,6 +52,7 @@ public:
 #ifdef FUT_VITA
     void LogResources() const;
     void ApplyBenchmarkProfile();
+    void SetRenderTarget(Resource* color, Resource* depth) override;
     struct CpuRenderCounters { u32 stateHits,stateWrites,matrixHits,matrixWrites,meshHits,meshMisses; };
     CpuRenderCounters GetCpuRenderCounters() const;
 #endif

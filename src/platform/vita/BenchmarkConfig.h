@@ -1,0 +1,32 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <algorithm>
+namespace fut::vita_bench {
+enum class Variant { Baseline,Vbo,Index,State,Pack256 };
+inline const char* Name(Variant v){switch(v){case Variant::Vbo:return "retained_vbo";case Variant::Index:return "index_cache";case Variant::State:return "state_cache";case Variant::Pack256:return "pack256";default:return "baseline";}}
+inline bool Parse(const char* s,Variant& v){for(auto x:{Variant::Baseline,Variant::Vbo,Variant::Index,Variant::State,Variant::Pack256})if(!std::strcmp(s,Name(x))){v=x;return true;}return false;}
+inline bool LevelSyntax(const char* p){return std::strlen(p)==8&&!std::strncmp(p,"Level",5)&&p[5]>='1'&&p[5]<='5'&&p[6]=='-'&&p[7]>='1'&&p[7]<='7';}
+struct Config {bool enabled=false;char level[16]="Level1-3";Variant variant=Variant::Baseline;char mode[16]="idle";};
+inline Config config;
+inline bool ReadConfig(){
+    auto* f=std::fopen("ux0:data/futurama/benchmark.txt","r");if(!f)return false;
+    char level[16]{},variant[32]{},mode[16]="idle";
+    const int n=std::fscanf(f,"%15s %31s %15s",level,variant,mode);std::fclose(f);
+    Variant v{};if(n<2||!LevelSyntax(level)||!Parse(variant,v)||
+        (std::strcmp(mode,"idle")&&std::strcmp(mode,"record")&&std::strcmp(mode,"replay"))||
+        (!std::strcmp(mode,"record")&&v!=Variant::Baseline))return false;
+    config.enabled=true;std::strcpy(config.level,level);config.variant=v;std::strcpy(config.mode,mode);return true;
+}
+// Absolute 30 Hz schedule with fractional microseconds, never chase missed frames.
+struct Deadline {
+    uint64_t next=0;unsigned fraction=0;
+    uint64_t Advance(uint64_t start,uint64_t end){
+        if(!next||start>=next+33333){next=start;fraction=0;}
+        next+=33333;if(++fraction==3){++next;fraction=0;}
+        if(end>next){next=end;fraction=0;}
+        return next;
+    }
+};
+}

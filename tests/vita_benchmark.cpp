@@ -1,0 +1,11 @@
+#include "platform/vita/BenchmarkConfig.h"
+#include <cassert>
+int main(){
+    using namespace fut::vita_bench;
+    Deadline d;uint64_t t=1000;for(unsigned i=0;i<30;++i)t=d.Advance(t,t+100);
+    assert(t==1001000);
+    assert(d.Advance(t,t+50000)==t+50000);
+    assert(d.Advance(t+50000,t+50100)==t+83333);
+    Variant v;assert(Parse("pack256",v)&&v==Variant::Pack256);
+    assert(!Parse("bad",v)&&LevelSyntax("Level3-5")&&!LevelSyntax("../x"));
+}

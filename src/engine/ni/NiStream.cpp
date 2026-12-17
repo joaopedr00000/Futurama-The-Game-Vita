@@ -1,5 +1,6 @@
 // Decompiled from default.xbe NiStream TU (0x00108470-0x00109400). See NiStream.h for the file layout.
 #include "engine/ni/NiStream.h"
+#include "platform/vita/Diagnostics.h"
 
 #include "engine/ni/NiObjects.h"
 
@@ -186,14 +187,18 @@ bool NiStream::Load(std::span<const u8> data) {
     objects_.clear();
     topLevel_.clear();
     if (!LoadHeader()) return false;
-    for (u32 i = 0; i < objectCount_; ++i) {
+    { VD_SCOPE(ObjectCreate);
+      for (u32 i = 0; i < objectCount_; ++i) {
         if (!LoadObject()) return false;
+      }
     }
     LoadTopLevelObjects();
     // orig: LoadStream then calls LinkObject (vtbl+0x10) on every object in load order, then PostLinkObject
     // (vtbl+0x28, 0x00108E78; only NiSourceTexture's does anything: the renderers' texture precache).
-    for (auto& object : objects_) object->LinkObject(*this);
-    for (auto& object : objects_) object->PostLinkObject(*this);
+    { VD_SCOPE(ObjectLink);
+      for (auto& object : objects_) object->LinkObject(*this);
+      for (auto& object : objects_) object->PostLinkObject(*this);
+    }
     // orig: 0x00107900. Files older than 4.1.0.12 get their selective-update flags recomputed on every root.
     if (version_ < NiVersion(4, 1, 0, 12)) {
         for (auto& object : objects_) {

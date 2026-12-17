@@ -4,6 +4,7 @@
 
 #ifdef FUT_VITA
 #include "render/nixbox/VitaTriangles.h"
+#include "platform/vita/Diagnostics.h"
 #endif
 #include "core/CrtQsort.h"
 #include "engine/ni/NiCull.h"
@@ -392,6 +393,17 @@ void NiXBoxRenderer::DisplayParticles(ni::NiGeometry& particles, const ni::NiCam
 }
 
 void NiXBoxRenderer::DrawTriShape(ni::NiGeometry& geometry) {   // orig: 0x0014C580
+#ifdef FUT_VITA
+    auto kind=vita_diag::DrawKind::Rigid;
+    if(vita_diag::drawAudit){
+        if(geometry.skinInstance)kind=vita_diag::DrawKind::Character;
+        for(const ni::NiAVObject* p=&geometry;p;p=p->parent){
+            if(p==vita_diag::effectRoot){kind=vita_diag::DrawKind::Effects;break;}
+            if(std::find(vita_diag::characterRoots.begin(),vita_diag::characterRoots.begin()+vita_diag::characterRootCount,p)!=vita_diag::characterRoots.begin()+vita_diag::characterRootCount){kind=vita_diag::DrawKind::Character;break;}
+        }
+    }
+    vita_diag::KindScope kindScope(kind);
+#endif
     if (!inScene_) return;
     ni::NiGeometryData* data = geometry.modelData.Get();
     if (!data || data->vertexCount == 0) return;      // data vf30 (the active vertex count)
@@ -403,6 +415,9 @@ void NiXBoxRenderer::DrawTriShape(ni::NiGeometry& geometry) {   // orig: 0x0014C
 
 // ---- screen textures --------------------------------------------------------------------------------------------
 void NiXBoxRenderer::DrawScreenTexture(ni::NiScreenTexture& t) {   // orig: 0x0014C600
+#ifdef FUT_VITA
+    vita_diag::KindScope kindScope(vita_diag::DrawKind::UI);
+#endif
     if (!inScene_ || t.rects.empty()) return;         // +0x500; +0x10
     // +0xC kept as a plain pointer (esp+0x18: no reference; it may be a released geometry's state, e.g. a text
     // string removed after its draw)
@@ -443,6 +458,9 @@ void NiXBoxRenderer::DrawScreenTexture(ni::NiScreenTexture& t) {   // orig: 0x00
 
 // ---- screen polygons --------------------------------------------------------------------------------------------
 void NiXBoxRenderer::DrawScreenPolygon(ni::NiScreenPolygon& poly) {   // orig: 0x0014B680 (slot 54)
+#ifdef FUT_VITA
+    vita_diag::KindScope kindScope(vita_diag::DrawKind::UI);
+#endif
     // 0x00106B80: renderer +0xC = the polygon's property state (+8), +0x10 = 0
     propertyState = poly.State();
     effectState = nullptr;
@@ -780,6 +798,9 @@ void NiXBoxRenderer::PackPending() {                  // orig: 0x00148390
 
 // ---- particles ---------------------------------------------------------------------------------------------------
 void NiXBoxRenderer::DrawParticles(ni::NiGeometryData& data, const ni::NiTransform& world, const ni::NiBound&) {
+#ifdef FUT_VITA
+    vita_diag::KindScope kindScope(vita_diag::DrawKind::Effects);
+#endif
     // orig: 0x00148B70
     if (!inScene_) return;                            // +0x500
     if (data.vertexCount == 0 && !data.vertices.empty()) return;   // vf30 (0x0010E5D0: +8) 0 with vertices (+0x1C)

@@ -6,6 +6,7 @@
 #include "core/CrtString.h"
 #include "engine/ni/NiCollision.h"
 #include "engine/ni/NiCull.h"
+#include "platform/vita/Diagnostics.h"
 #include "engine/ni/NiRenderer.h"
 #include "engine/ni/NiObjects.h"
 #include "game/GameTime.h"
@@ -977,9 +978,22 @@ void Session::Render(f32 realDt) {                    // orig: 0x000C8F20
     // orig: 0x000C92E7: App->vf14() (the renderer; no null test) vf44(0, DAT_002D67E0): the clear between the objects'
     // render and the camera's Click (the flags Camera::Apply just set: 4, or 5 with the fog)
     if (ni::NiRenderer* r = o_.renderer) r->ClearBuffer(nullptr, g_clearFlags);
+    #ifdef FUT_VITA
+    vita_diag::characterRootCount=0;
+    if(vita_diag::drawAudit){
+        vita_diag::effectRoot=level.effectsRoot.Get();
+        for(auto* ch:level.characters)if(ch&&ch->GetNode()&&vita_diag::characterRootCount<vita_diag::characterRoots.size())
+            vita_diag::characterRoots[vita_diag::characterRootCount++]=ch->GetNode();
+    }
+    #endif
     if (level.camera) level.camera->Click();          // orig: Camera 0x00012410 (the cull pass: NiCull.h)
-    if (level.hud) level.hud->Draw();                 // orig: 0x000E5900 (S+0x118)
-    if (level.camera) level.camera->DrawOverlay();    // orig: 0x00012450 (the overlay camera +0x34: the fade)
+    {
+#ifdef FUT_VITA
+        vita_diag::KindScope ui(vita_diag::DrawKind::UI);
+#endif
+        if (level.hud) level.hud->Draw();
+        if (level.camera) level.camera->DrawOverlay();
+    }
     if (level.player) level.player->RenderView(realDt);
 }
 

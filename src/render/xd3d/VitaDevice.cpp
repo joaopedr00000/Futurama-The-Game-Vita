@@ -4,6 +4,7 @@
 #include "platform/vita/Diagnostics.h"
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/PackWorker.h"
+#include "platform/vita/BenchmarkConfig.h"
 #include "platform/vita/CpuKernels.h"
 #include "platform/vita/RenderEpoch.h"
 #include <psp2/io/stat.h>
@@ -364,8 +365,9 @@ struct D3D11Device::Impl {
             else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         } else {
             const auto* st=dynamic_cast<const ni::NiSourceTexture*>(static_cast<const ni::NiObject*>(r->source));
-            const bool xbox=r->revision && !r->data.empty() && DecodeXboxTexels(*r,dt);
-            if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return fail("decode_failed");
+            { VD_SCOPE(TextureDecode);
+              const bool xbox=r->revision && !r->data.empty() && DecodeXboxTexels(*r,dt);
+              if(!xbox&&(!st||!st->pixelDataObj||!DecodePixelData(*st->pixelDataObj,dt))) return fail("decode_failed"); }
             // Only level zero is sampled. Growing a compressed mip chain in
             // vitaGL reallocates the destination of earlier GXM transfers.
             const u32 w=dt.width, h=dt.height;
@@ -473,6 +475,15 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->stateCache=sceIoGetstat("ux0:data/futurama/experimental_gl_state",&flag)>=0 && sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
     impl_->useVbo=sceIoGetstat("ux0:data/futurama/experimental_vbo",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
     impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/experimental_index_cache",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
+    if(vita_bench::config.enabled){
+        const auto variant=vita_bench::config.variant;
+        impl_->useVbo=variant==vita_bench::Variant::Vbo;
+        impl_->useIndexCache=variant==vita_bench::Variant::Index;
+        impl_->stateCache=variant==vita_bench::Variant::State;
+        // Keep the same nonexperimental batch/matrix paths across variants.
+        impl_->matrixCache=true;impl_->batchAllowed=true;impl_->fullPerf=true;impl_->cacheEnabled=true;
+        vglWaitVblankStart(GL_FALSE);
+    }
     std::fprintf(stderr,"[perf][compat] state_cache=%d retained_vbo=%d index_cache=%d\n",int(impl_->stateCache),int(impl_->useVbo),int(impl_->useIndexCache));
     std::fprintf(stderr,"[perf][matrix_cache] conservative=%d client_cache=%d\n",int(impl_->matrixCache),int(impl_->stateCache));
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
@@ -737,7 +748,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     };
     if(bulk)++d.cKernelCalls;
-    d.packWorker.Execute(n,pack,vita_cpu::WorkKind::Draw,simple?768:384,simple?192:96);
+    const unsigned threshold=vita_bench::config.enabled?(vita_bench::config.variant==vita_bench::Variant::Pack256?256u:512u):(simple?768u:384u);
+    d.packWorker.Execute(n,pack,vita_cpu::WorkKind::Draw,threshold,simple?192:96);
     }
     if(slot){slot->original.assign(source,source+sourceBytes);slot->src=streamSource;slot->key=cacheKey;}
     }
@@ -919,6 +931,15 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     if(!d.stateCache&&!d.batch)d.ResetClient();
     if(!constantCache){d.projectionValid=d.modelValid=d.viewportValid=d.depthValid=d.fogValid=false;d.lightingState=-1;}
+    if(vita_diag::drawAudit){
+        uint64_t h=1469598103934665603ull;
+        h=vita_diag::HashMaterial(h,&material,sizeof material);
+        h=vita_diag::HashMaterial(h,&tex,sizeof tex);h=vita_diag::HashMaterial(h,&tex1,sizeof tex1);
+        h=vita_diag::HashMaterial(h,&raster,sizeof raster);
+        h=vita_diag::HashMaterial(h,textureState[0],sizeof(textureState[0]));
+        if(second)h=vita_diag::HashMaterial(h,textureState[1],sizeof(textureState[1]));
+        vita_diag::CountDraw(h);
+    }
     ++draws_;
 }
 }

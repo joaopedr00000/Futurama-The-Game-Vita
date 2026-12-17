@@ -6,6 +6,7 @@
 #include "platform/vita/LogRetention.h"
 #include "platform/vita/LabPilot.h"
 #include "platform/vita/KeepAwake.h"
+#include "platform/vita/BenchmarkRoute.h"
 #include "core/XbeImage.h"
 #include "core/memory/MemoryManager.h"
 #include "core/fs/Vfs.h"
@@ -218,10 +219,10 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     SceIoStat labFlag{};
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
-    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0031.log":"ux0:data/futurama/boot_0031.log","w",stderr)!=nullptr;
+    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0032.log":"ux0:data/futurama/boot_0032.log","w",stderr)!=nullptr;
     if (logReady) {
         std::setvbuf(stderr,nullptr,_IONBF,0);
-        std::fprintf(stderr,"Futurama native ARM 00.31; target 30 FPS; newlib heap 224 MiB\n");
+        std::fprintf(stderr,"Futurama native ARM 00.32; target 30 FPS; newlib heap 224 MiB\n");
         CleanOldDiagnostics();
     }
     vita_lab::KeepAwake awake(labMode);
@@ -253,12 +254,21 @@ int main() try {
     if(!mounted) return Fail("Copy your Xbox NTSC-U/PAL game.iso or extracted game directory to ux0:data/futurama/");
     std::fprintf(stderr,"Game archives and XBE validated\n");
     const auto& xbeFile=xbe::GameImage().Bytes();
+    if(labMode){SceIoStat bs{};if(sceIoGetstat("ux0:data/futurama/benchmark.txt",&bs)>=0){
+        if(!vita_bench::ReadConfig())return Fail("invalid benchmark.txt");
+        const char* level=vita_bench::config.level;
+        if(game::app::LevelRecords::Index(level)<0||!vfs.Exists(std::string("scripts\\")+level+".Ful")||!vfs.Exists(std::string("Levels\\")+level+"\\"+level+".nif"))return Fail("benchmark level absent");
+        std::fprintf(stderr,"[CPU-bound][benchmark config; not a bottleneck claim] level=%s variant=%s route=%s\n",level,vita_bench::Name(vita_bench::config.variant),vita_bench::config.mode);
+    }}
+    vita_bench::Route route;
+    if(!route.Valid())return Fail("benchmark replay route absent or invalid");
+    bool routePlaying=false;
     render::xd3d::D3D11Device device;
     // Match the engine's widescreen mode. Pixel-based UI layout stays in 480-line units.
     ni::ScreenCanvas::width = 848; // nearest even width to 480 * 960 / 544
     device.SetCanvasSize(ni::ScreenCanvas::width, ni::ScreenCanvas::kHeight);
     const unsigned renderW=960,renderH=544;
-    std::fprintf(stderr,"[perf] framebuffer=%ux%u goal_fps=25 cap_fps=30\n",renderW,renderH);
+    std::fprintf(stderr,"[perf] framebuffer=%ux%u goal_fps=30 cap_fps=30\n",renderW,renderH);
     if(!device.Init(nullptr,renderW,renderH,error)) return Fail(error);
     std::fprintf(stderr,"vitaGL initialized\n");
     Stage("NiXBoxRenderer construction");
@@ -287,7 +297,7 @@ int main() try {
     game::app::AppServices sv;
     sv.readFile=[&](const std::string& p,std::vector<u8>& out){return vfs.ReadFile(p,out);};
     sv.streamFile=sv.readFile; sv.sound=&sound; sv.movies=&movies;
-    sv.readPad=[&](u32 port)->const input::GamepadState*{return port==0?&pad:nullptr;};
+    sv.readPad=[&](u32 port)->const input::GamepadState*{return port==0?route.Poll(pad,routePlaying):nullptr;};
     sv.deviceChanges=[](u32& ins,u32& rem){ins=rem=0;return false;};
     sv.renderer=&renderer;sv.saves=saves.get();sv.qpf=SDL_GetPerformanceFrequency();sv.pal=vfs.IsPal();
     Stage("app font");
@@ -302,15 +312,24 @@ int main() try {
     Stage("App::Init");
     std::unique_ptr<vita_lab::Pilot> pilot;
     if(labMode) pilot=std::make_unique<vita_lab::Pilot>(vfs);
-    if(!app.Init(pilot?pilot->First():nullptr)) return Fail("App::Init failed");
+    if(!app.Init(vita_bench::config.enabled?vita_bench::config.level:(pilot?pilot->First():nullptr))) return Fail("App::Init failed");
     std::fprintf(stderr,"App::Init completed\n");
     std::vector<s32> dropped;
     LogMemory("App::Init");
-    u64 next = NowUs(), report = next, worst = 0, sum = 0, audioWorst = 0;
-    unsigned frames = 0, misses = 0, misses33=0, steps = 0, remainder = 0;
+    vita_bench::Deadline deadline;
+    u64 report=NowUs(), worst=0,sum=0,audioWorst=0,lastStart=0;
+    unsigned frames=0,misses=0,misses33=0,steps=0;
     unsigned gameplayFrames=0;
-    FILE* perf=std::fopen("ux0:data/futurama/perf_0031.csv","w");
+    FILE* perf=std::fopen("ux0:data/futurama/perf_0032.csv","w");
     if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms,gameplay_frames,state_hits,state_writes,matrix_hits,matrix_writes,mesh_hits,mesh_misses,input_service_ms,audio_service_ms,save_service_ms,stream_ms,sound_requests_ms,audio_voices_ms,audio_spatial_ms,audio_publish_ms,audio_work_ms,audio_status_ms,pool_draw_jobs,pool_draw_worker_items,pool_geometry_jobs,pool_geometry_worker_items,pool_skin_jobs,pool_skin_worker_items,pool_audio_jobs,pool_audio_worker_items,pool_wait_ms,audio_work_wait_ms,audio_work_held_ms\n");std::fflush(perf);}
+    FILE* benchmark=nullptr;
+    if(vita_bench::config.enabled){
+        char path[192];std::snprintf(path,sizeof path,"ux0:data/futurama/benchmark_0032_%s_%s_%s.csv",vita_bench::config.level,vita_bench::Name(vita_bench::config.variant),vita_bench::config.mode);
+        benchmark=std::fopen(path,"w");if(!benchmark)return Fail("benchmark CSV open failed");
+        std::setvbuf(benchmark,nullptr,_IOFBF,32*1024);
+        std::fprintf(benchmark,"level,variant,mode,frame,tick_start,tick_end,stage,start_us,interval_us,work_us,wait_us,render_ms,update_ms,draws,pack_sample_ms,submit_sample_ms,sampled,rigid_draws,character_draws,effect_draws,ui_draws,unknown_draws,repeated_material_fingerprints,material_overflow,file_ms,disc_ms,object_create_ms,object_link_ms,texture_decode_ms,texture_total_ms,io_bytes,uploads\n");
+        vita_diag::drawAudit=std::strcmp(vita_bench::config.level,"Level3-5")==0;
+    }
     u32 lastDraws = device.draws();
     auto lastCounters=device.GetCpuRenderCounters();
     vita_cpu::Main();
@@ -318,14 +337,19 @@ int main() try {
     LogCores();
     LogMainThread();
     for(s32 f=0;;++f) {
-        const u64 start = NowUs();
+        const u64 start=NowUs(),interval=lastStart?start-lastStart:0;lastStart=start;
+        const auto drawStart=device.draws();const auto ioStart=vita_diag::ioBytes;const auto uploadStart=vita_diag::uploads;
         vita_diag::Begin(unsigned(f));
         const bool playing=app.Current()==app.ingame && app.ingame->Level() && app.ingame->Level()->session &&
             app.ingame->Level()->session->IsReady() && !(app.pause && app.pause->shown) &&
             !(app.memoryCards && app.memoryCards->running) && !app.intermission.active && !(app.breakdown && app.breakdown->open);
         text::SetVitaPromptGameplay(playing);
         pad=ReadPad(playing); app.frame=f; app.qpc=SDL_GetPerformanceCounter()-base;
-        if(pilot){VD_SCOPE(Pilot);awake.Fallback();pad=pilot->Drive(app,playing,pad);}
+        routePlaying=playing;
+        const bool measuring=route.Measuring()&&playing;
+        const unsigned tickStart=route.Ticks();
+        if(pilot){VD_SCOPE(Pilot);awake.Fallback();if(!vita_bench::config.enabled||!playing)pad=pilot->Drive(app,playing,pad);}
+        if(vita_bench::config.enabled&&playing&&(pad.buttons&48)==48){std::fprintf(stderr,"[benchmark] aborted by user\n");break;}
         const auto* previous = app.Current();
         { VD_SCOPE(Frame); if(!app.Frame()) break; }
         if(f==0 || previous!=app.Current()) LogProgress(app);
@@ -339,14 +363,30 @@ int main() try {
         worst=std::max(worst,work); sum+=work; ++frames; steps+=app.lastSteps;if(playing)++gameplayFrames;
         if(work>40000) ++misses;
         if(work>33333)++misses33;
-        // Fractional carry avoids 1/3 us drift. Never render catch-up bursts after slow frames.
-        next += kFrameUs;
-        remainder += 1000000 % 30;
-        if(remainder>=30) { ++next; remainder-=30; }
-        if(end>next) { next=end; remainder=0; }
-        WaitUntil(next);
+        WaitUntil(deadline.Advance(start,end));
         const u64 now=NowUs();
-        if(now-report>=2000000) {
+        if(benchmark&&(measuring||(!playing&&vita_bench::config.enabled))){
+            const auto ms=[](vita_diag::Phase p){return double(vita_diag::frameStats[p].total)/1000.;};
+            const auto* loaded=app.ingame?app.ingame->Level():nullptr;
+            const auto* level=loaded?loaded->level.get():nullptr;
+            const char* stageName=level&&level->currentStage?level->currentStage->name.c_str():"-";
+            // tick_start/end identify warmup/loading and the final partial frame.
+            const auto& k=vita_diag::drawKinds;
+            std::fprintf(benchmark,"%s,%s,%s,%d,%u,%u,%s,%llu,%llu,%llu,%llu,%.3f,%.3f,%u,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%u\n",
+                vita_bench::config.level,vita_bench::Name(vita_bench::config.variant),vita_bench::config.mode,f,tickStart,route.Ticks(),stageName,
+                (unsigned long long)start,(unsigned long long)interval,(unsigned long long)work,(unsigned long long)(now-end),
+                ms(vita_diag::Render),ms(vita_diag::Update),device.draws()-drawStart,ms(vita_diag::Pack),ms(vita_diag::Submit),unsigned(f%8==0||vita_diag::verbose),
+                k[1],k[2],k[3],k[4],k[0],vita_diag::repeatedMaterials,vita_diag::materialOverflow,
+                ms(vita_diag::File),ms(vita_diag::Disc),ms(vita_diag::ObjectCreate),ms(vita_diag::ObjectLink),ms(vita_diag::TextureDecode),ms(vita_diag::Texture),
+                (unsigned long long)(vita_diag::ioBytes-ioStart),vita_diag::uploads-uploadStart);
+        }
+        if(benchmark&&route.Done()){
+            std::fprintf(stderr,"[benchmark] complete ticks=%u saved=%d; route is input replay, not proof of campaign completion\n",route.Ticks(),int(route.Save()));
+            std::fflush(benchmark);
+            LogGraphicsMemory();LogMemory("benchmark end");
+            break;
+        }
+        if(now-report>=2000000 && !measuring) {
             const double fps=double(frames)*1000000.0/double(now-report);
             std::fprintf(stderr,"[CPU-bound][GPU-bound][unattributed wall time] fps=%.2f app_frame_mean=%.2f ms max=%.2f ms over_budget=%u/%u sim_steps=%u; includes graphics waits, GPU time unknown\n",
                 fps,double(sum)/frames/1000.0,double(worst)/1000.0,misses,frames,steps);
@@ -359,7 +399,7 @@ int main() try {
             if(perf){
                 const auto per=[&](vita_diag::Phase p){return double(vita_diag::stats[p].total)/frames/1000.;};
                 const auto sample=[&](vita_diag::Phase p){return vita_diag::sampledFrames?double(vita_diag::stats[p].total)/vita_diag::sampledFrames/1000.:0.;};
-                std::fprintf(perf,"00.31,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));
+                std::fprintf(perf,"00.32,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));
                 {static std::array<vita_cpu::WorkStats,4> lastPool{};
                  const auto& ps=vita_cpu::EnginePool().stats;unsigned long long wait=0;
                  for(unsigned i=0;i<ps.size();++i){
@@ -379,6 +419,7 @@ int main() try {
             report=now; worst=sum=audioWorst=0; frames=misses=misses33=steps=gameplayFrames=0;
         }
     }
+    if(benchmark)std::fclose(benchmark);
     if(perf)std::fclose(perf);
     return 0;
 } catch (const std::system_error& e) {

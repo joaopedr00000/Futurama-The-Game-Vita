@@ -37,3 +37,20 @@ inline int XboxFaceGlyph(const uint8_t* rgba,unsigned stride,unsigned w,unsigned
 }
 inline constexpr std::array<std::string_view,4> XboxFaceNames{"a","b","x","y"};
 }
+
+namespace fut::text {
+// Latin1 NTSC control row, verified against the exported 512x256 atlas.
+// The small Y/X/A/B series has a different order from the large one.
+inline constexpr std::array<std::string_view,10> RetailIcons{
+    "a","b","x","y","white","black","y","x","a","b"};
+template<class Table> bool RetailPromptRow(const Table& t){
+    constexpr unsigned x[]={225,250,275,301,326,354,382,416,440,471};
+    constexpr unsigned w[]={23,23,24,23,26,26,32,22,29,23};
+    if(t.uScale!=512||t.vScale!=256)return false;
+    for(unsigned i=0;i<RetailIcons.size();++i){
+        const auto c=char16_t(16+i);
+        if(t.X(c)!=x[i]||t.Y(c)!=235||t.Width(c)!=w[i]||t.Height(c)!=21)return false;
+    }
+    return true;
+}
+}

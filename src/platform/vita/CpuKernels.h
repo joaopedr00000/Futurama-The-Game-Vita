@@ -5,6 +5,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+void fut_project_uv(const float* xyz,float* uv,unsigned begin,unsigned end,
+                    const float world[4][4],const float view[4][4],const float tex[4][4],int flip);
 void fut_rebase_indices(uint16_t* dst,const uint16_t* src,unsigned n,uint16_t base);
 void fut_mix_bin(int32_t* dst,const int64_t* src,unsigned n,unsigned headroom);
 void fut_ambient(float* colors,unsigned begin,unsigned end,const float* emission,

@@ -89,7 +89,8 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
     }
     // Export once on explicit request or if identification is inconclusive.
     // Original game art stays local; nothing is sent over the network.
-    if(!gameplay&&(dump||!mapped)){
+    const bool retail=RetailPromptRow(table);
+    if(!gameplay&&(dump||(!mapped&&!retail&&!autoReady))){
         png_image im{};im.version=PNG_IMAGE_VERSION;im.width=atlas.width;im.height=atlas.height;im.format=PNG_FORMAT_RGBA;
         const int ok=png_image_write_to_file(&im,"ux0:data/futurama/font_atlas.png",0,pixels.data(),0,nullptr);
         if(!ok)std::fprintf(stderr,"[prompts] PNG write failed: %s\n",im.message);
@@ -102,7 +103,9 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
         std::fprintf(stderr,"[prompts] atlas export result=%d\n",ok);
     }
     std::array<std::string,256> mappings{};
-    if(autoReady)for(unsigned i=0;i<4;++i)mappings[codes[i]]=XboxFaceNames[i];
+    if(retail){
+        for(unsigned i=0;i<RetailIcons.size();++i)mappings[16+i]=RetailIcons[i];
+    }else if(autoReady)for(unsigned i=0;i<4;++i)mappings[codes[i]]=XboxFaceNames[i];
     std::fprintf(stderr,"[prompts] auto_face_group=%d a=%d b=%d x=%d y=%d\n",int(autoReady),codes[0],codes[1],codes[2],codes[3]);
     if(mapped)if(auto* map=std::fopen("ux0:data/futurama/button_map.txt","r")){
         unsigned code=0;char name[24]{},line[128]{};
@@ -133,6 +136,10 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
         }
         ++changed;
         std::fprintf(stderr,"[prompts] mode=%s mapped code=0x%02X original=%s icon=%.*s\n",gameplay?"gameplay":"menu",code,name.c_str(),int(icon.size()),icon.data());
+    }
+    if(auto* report=std::fopen("ux0:data/futurama/prompts_0031.log",gameplay?"a":"w")){
+        std::fprintf(report,"mode=%s retail=%d mapped=%u\n",gameplay?"gameplay":"menu",int(retail),changed);
+        std::fclose(report);
     }
     if(!changed){std::fprintf(stderr,"[prompts] no safe replacements; original retained\n");return;}
     // New texture object: do not mutate the already precached original font.

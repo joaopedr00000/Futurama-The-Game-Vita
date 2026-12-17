@@ -231,6 +231,7 @@ struct D3D11Device::Impl {
     bool fullPerf=true;
     std::array<u32,25> rasterKey{};
     bool stateCache=true;
+    bool batchAllowed=false, batch=false;
     bool matrixCache=true;
     unsigned externalSeen=0, stateHits=0,stateWrites=0,matrixHits=0,matrixWrites=0;
     int client[5]={-1,-1,-1,-1,-1};
@@ -248,7 +249,7 @@ struct D3D11Device::Impl {
     bool oldModelRhw=false;
     std::array<u32,6> fogKey{};
     void Client(unsigned i,GLenum cap,bool enable){
-        if(!stateCache||client[i]!=int(enable)){
+        if((!stateCache&&!batch)||client[i]!=int(enable)){
             if(enable)glEnableClientState(cap);else glDisableClientState(cap);
             client[i]=int(enable);++stateWrites;
         }else ++stateHits;
@@ -259,12 +260,13 @@ struct D3D11Device::Impl {
     }
     void TextureState(unsigned unit,GLuint id){
         const bool on=id!=0;
-        if(!stateCache||textureEnabled[unit]!=int(on)){Enable(GL_TEXTURE_2D,on);textureEnabled[unit]=int(on);++stateWrites;}
+        if((!stateCache&&!batch)||textureEnabled[unit]!=int(on)){Enable(GL_TEXTURE_2D,on);textureEnabled[unit]=int(on);++stateWrites;}
         else ++stateHits;
         if(!stateCache||boundTex[unit]!=id){glBindTexture(GL_TEXTURE_2D,id);boundTex[unit]=id;++stateWrites;}
         else ++stateHits;
     }
     void ResetClient(){
+        batch=false;
         // Raw movie and next frame must see the legacy clean client state.
         glActiveTexture(GL_TEXTURE1);glClientActiveTexture(GL_TEXTURE1);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);glDisable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,0);
@@ -467,6 +469,7 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
     impl_->cacheEnabled=sceIoGetstat("ux0:data/futurama/no_mesh_cache",&flag)<0;
     impl_->matrixCache=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0 && sceIoGetstat("ux0:data/futurama/legacy_matrices",&flag)<0;
+    impl_->batchAllowed=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
     impl_->stateCache=sceIoGetstat("ux0:data/futurama/experimental_gl_state",&flag)>=0 && sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
     impl_->useVbo=sceIoGetstat("ux0:data/futurama/experimental_vbo",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
     impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/experimental_index_cache",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
@@ -509,7 +512,7 @@ void D3D11Device::SetRenderScale(double f){impl_->scale=f>0?f:1;}
 double D3D11Device::RenderScale()const{return impl_->scale;}
 void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z,u32 stencil){
     if(!impl_->ready)return;
-    impl_->CheckExternal();impl_->InvalidateRaster();
+    impl_->CheckExternal();if(impl_->batch)impl_->ResetClient();impl_->InvalidateRaster();
     auto* r=impl_->Bind(renderTarget);if(!r)return;
     float c[4];Color(color,c);glClearColor(c[0],c[1],c[2],c[3]);
     glClearDepthf(z);glClearStencil(stencil);glDepthMask(GL_TRUE);glStencilMask(255);
@@ -586,18 +589,22 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const u32 op1=ts1[TSS_COLOROP], set1=ts1[TSS_TEXCOORDINDEX];
     // Use a second fixed-function sampler for mesh UVs. Generated projectors
     // must not use an unrelated base UV set as a substitute.
-    const bool second=tc && textures[0] && textures[1] && set1<tc &&
-        !ts1[TSS_TEXTURETRANSFORMFLAGS] && textureState[0][TSS_COLOROP]!=1 &&
+    const bool project0=!rhw && textures[0] && textureState[0][TSS_COLOROP]!=1 && (textureState[0][TSS_TEXCOORDINDEX]>>16)==2 &&
+        textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
+    const bool uv0=tc||project0;
+    const bool project1=!rhw && (set1>>16)==2 && ts1[TSS_TEXTURETRANSFORMFLAGS]==2;
+    const bool second=uv0 && textures[0] && textures[1] &&
+        (project1 || (set1<tc && !ts1[TSS_TEXTURETRANSFORMFLAGS])) && textureState[0][TSS_COLOROP]!=1 &&
         (op1>=2 && op1<=24);
     const u32 stage=tc ? std::min(textureState[0][TSS_TEXCOORDINDEX]&0xffff,tc-1) : 0;
-    const bool video=tc && textures[0] && textures[0]->format==0x24;
+    const bool video=tc && !project0 && textures[0] && textures[0]->format==0x24;
     const float uScale=video ? 1.f/std::max(1u,textures[0]->width) : 1.f;
     const float vScale=video ? 1.f/std::max(1u,textures[0]->height) : 1.f;
     u32 uvOffset1=0;
-    if(second) for(u32 t=0;t<set1;++t) uvOffset1+=dims[t]*4;
+    if(second&&!project1) for(u32 t=0;t<set1;++t) uvOffset1+=dims[t]*4;
     const u32 generated=textureState[0][TSS_TEXCOORDINDEX]>>16;
-    const bool projected=tc && !rhw && (generated==2 || (generated==1 && hasN))
-                            && textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
+    const bool normalMap=tc&&!rhw&&generated==1&&hasN&&textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
+    const bool projected=project0||normalMap||(second&&project1);
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
     const bool simple=!rhw&&!projected&&!video;
@@ -648,17 +655,27 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(rhw)arrays.positions.resize(n);else arrays.positions3.resize(n);
     arrays.colors.resize(n);
     if(lit)arrays.normals.resize(n);
-    if(tc)arrays.uv.resize(n);
+    if(uv0)arrays.uv.resize(n);
     if(second)arrays.uv1.resize(n);
     { VD_SCOPE(Pack);
+    const bool bulk=!rhw&&!normalMap&&!video;
     auto pack=[&](unsigned begin,unsigned end){
-    if(simple){
+    if(bulk){
         fut_pack_xyz(source,streamStride,begin,end,lit?int(normalOffset):-1,hasD?int(colorOffset):-1,
-            tc?int(texOffset+uvOffset):-1,4*std::min(2u,dims[stage]),second?int(texOffset+uvOffset1):-1,second?4*std::min(2u,dims[set1]):0,
+            tc&&!project0?int(texOffset+uvOffset):-1,4*std::min(2u,dims[stage]),
+            second&&!project1?int(texOffset+uvOffset1):-1,second&&!project1?4*std::min(2u,dims[set1]):0,
             reinterpret_cast<float*>(arrays.positions3.data()),reinterpret_cast<float*>(arrays.normals.data()),reinterpret_cast<float*>(arrays.colors.data()),
             reinterpret_cast<float*>(arrays.uv.data()),reinterpret_cast<float*>(arrays.uv1.data()),d.colorLut.data());
         if(baked)fut_ambient(reinterpret_cast<float*>(arrays.colors.data()),begin,end,
             material.emissive,material.ambient,ambient,material.diffuse[3],flags);
+        // D3D samples the top row at V=0, vitaGL FBOs store the bottom row first.
+        auto project=[&](unsigned unit,auto& dst){
+            fut_project_uv(reinterpret_cast<const float*>(arrays.positions3.data()),
+                reinterpret_cast<float*>(dst.data()),begin,end,transforms[TS_WORLD].m,
+                transforms[TS_VIEW].m,transforms[TS_TEXTURE0+unit].m,textures[unit]&&textures[unit]->rendered);
+        };
+        if(project0)project(0,arrays.uv);
+        if(second&&project1)project(1,arrays.uv1);
         return;
     }
     for(u32 i=begin;i<end;++i){
@@ -686,22 +703,25 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
             auto* uv=arrays.uv[i].data();
             if(dims[stage]==1) uv[1]=0;
             std::memcpy(uv,p+uvOffset,4*std::min(2u,dims[stage]));
-            if(projected) {
+            if(normalMap) {
                 float v[4]={pos[0],pos[1],pos[2],1};
-                if(generated==1){std::memcpy(v,normal,12);v[3]=0;}
+                std::memcpy(v,normal,12);v[3]=0;
                 for(u32 transform : {TS_WORLD,TS_VIEW}) {
                     const auto& m=transforms[transform].m;
                     const float x=v[0],y=v[1],z=v[2];
                     for(int c=0;c<3;++c) v[c]=x*m[0][c]+y*m[1][c]+z*m[2][c]+v[3]*m[3][c];
                 }
-                if(generated==1 && normalizeProjected) {
+                if(normalizeProjected) {
                     const float len=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
                     if(len>0) for(int c=0;c<3;++c)v[c]/=len;
                 }
                 const auto& m=transforms[TS_TEXTURE0].m;
                 for(int c=0;c<2;++c) uv[c]=v[0]*m[0][c]+v[1]*m[1][c]+v[2]*m[2][c]+m[3][c];
             }
-            if(second) {
+            if(second&&project1){
+                fut_project_uv(pos,arrays.uv1[i].data(),0,1,transforms[TS_WORLD].m,
+                    transforms[TS_VIEW].m,transforms[TS_TEXTURE1].m,textures[1]->rendered);
+            }else if(second) {
                 auto& secondUV=arrays.uv1[i];
                 secondUV[1]=0;
                 std::memcpy(secondUV.data(),p+uvOffset1,4*std::min(2u,dims[set1]));
@@ -716,7 +736,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
     }
     };
-    if(simple)++d.cKernelCalls;
+    if(bulk)++d.cKernelCalls;
     d.packWorker.Execute(n,pack,vita_cpu::WorkKind::Draw,simple?768:384,simple?192:96);
     }
     if(slot){slot->original.assign(source,source+sourceBytes);slot->src=streamSource;slot->key=cacheKey;}
@@ -736,10 +756,16 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         fut_rebase_indices(d.indices.data(),list,count,shift);
     }
     const u16* retainedIndices=ix&&!ix->rebased.empty()?ix->rebased.data():list;
+    // Reuse enable flags only across ordinary single-texture screen draws.
+    // Pointers and texture bindings are always refreshed in the default path.
+    const bool batch=d.batchAllowed&&!d.stateCache&&simple&&!second&&surface==d.screen&&
+        !renderState[RS_STENCILENABLE]&&(!textures[0]||!textures[0]->rendered);
+    if(d.batch&&!batch)d.ResetClient();
+    d.batch=batch;
     // Create texture objects before binding the destination (FBO creation changes current target).
     glActiveTexture(GL_TEXTURE0);
     glClientActiveTexture(GL_TEXTURE0);
-    GLuint tex=tc && textureState[0][TSS_COLOROP]!=1 ? d.GetTexture(textures[0]) : 0;
+    GLuint tex=uv0 && textureState[0][TSS_COLOROP]!=1 ? d.GetTexture(textures[0]) : 0;
     GLuint tex1=tex && second ? d.GetTexture(textures[1]) : 0;
     auto* target=d.Bind(renderTarget);if(!target)return;
     const auto vp=d.Rect(target,{s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),
@@ -863,7 +889,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     }else ++d.stateHits;
     glActiveTexture(GL_TEXTURE0);d.TextureState(0,tex);
-    if(tex&&tc){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
+    if(tex&&uv0){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
     const void* vertexPtr=ptr(0,rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data()));
     const void* colorPtr=ptr(1,arrays.colors.data());
@@ -871,9 +897,9 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const void* uv1Ptr=ptr(4,arrays.uv1.data());
     d.Client(0,GL_VERTEX_ARRAY,true);if(d.Pointer(0,vertexPtr,rhw?4:3))glVertexPointer(rhw?4:3,GL_FLOAT,0,vertexPtr);
     d.Client(1,GL_COLOR_ARRAY,true);if(d.Pointer(1,colorPtr,4))glColorPointer(4,GL_FLOAT,0,colorPtr);
-    d.Client(3,GL_TEXTURE_COORD_ARRAY,tex&&tc);
-    if(tex&&tc&&d.Pointer(3,uvPtr,2))glTexCoordPointer(2,GL_FLOAT,0,uvPtr);
-    if(tex1||d.textureEnabled[1]!=0||d.client[4]!=0||!d.stateCache) {
+    d.Client(3,GL_TEXTURE_COORD_ARRAY,tex&&uv0);
+    if(tex&&uv0&&d.Pointer(3,uvPtr,2))glTexCoordPointer(2,GL_FLOAT,0,uvPtr);
+    if(tex1||d.textureEnabled[1]!=0||d.client[4]!=0||(!d.stateCache&&!d.batch)) {
         glActiveTexture(GL_TEXTURE1);
         glClientActiveTexture(GL_TEXTURE1);
         d.TextureState(1,tex1);
@@ -891,7 +917,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,retainedIndices);
     else glDrawArrays(mode,0,count);
     }
-    if(!d.stateCache)d.ResetClient();
+    if(!d.stateCache&&!d.batch)d.ResetClient();
     if(!constantCache){d.projectionValid=d.modelValid=d.viewportValid=d.depthValid=d.fogValid=false;d.lightingState=-1;}
     ++draws_;
 }

@@ -4,7 +4,19 @@ Original art: Kenney, Input Prompts 1.5A (CC0-1.0), https://kenney.nl/assets/inp
 
 Xbox A -> Cross; B -> Circle; X -> Square; Y -> Triangle. Shoulder prompts must follow the actual Vita control mapping. The original game stores its button glyphs in the Latin1 NIF/FNT atlas and localization data; the code-point mapping is not verified without the original user-supplied game files. These PNGs are staged assets only, not active in the game's UI. Do not replace arbitrary Latin glyphs. Next step: inspect user-owned font atlas and map exact glyph rectangles.
 
-The Vita executable now supports an opt-in atlas substitution. Create `ux0:data/futurama/dump_buttons` to export `font_atlas.png` and `font_glyphs.tsv` on startup. After inspecting the actual glyph rectangles, create `button_map.txt` in the same folder with lines `HEX_CODE icon_name` (no guessed code points). The atlas replacement is disabled until a map is provided; PNGs are packaged in app0:prompts. Existing NIF/FNT assets are never edited. If the original atlas cannot be decoded as RGBA, the code retains the original.
+## 00.31 — verified Latin1 NTSC control row
+
+The automatic mapping checks the 512×256 atlas and all ten glyph rectangles
+before replacing any control codes. Codes 10–13 (hex) are A/B/X/Y, 14–15
+are White/Black and 16–19 are the smaller Y/X/A/B series. The letter glyphs
+are unchanged. Both menu and gameplay mappings use the original advances.
+See `ux0:data/futurama/prompts_0031.log` for the two replacement counts.
+A matching atlas with no overrides should report `retail=1 mapped=10` twice.
+
+The optional `button_map.txt` file in that directory overrides individual
+entries using one hex code and one semantic label per line. The
+`original_buttons` flag disables replacement. The `dump_buttons` flag
+exports the local atlas and glyph rectangles. Game files remain unchanged.
 
 ## 00.11 — physical Vita controls
 Use semantic original Xbox labels in the verified mapping: `a b x y lt rt white black l3 r3 back start`. White and Black become D-pad left/right during active gameplay and SELECT+L/R in menus. R3/L3 become D-pad up/down during gameplay only; outside gameplay their original glyph remains because no physical mapping exists there. Literal `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right` are available for normal D-pad navigation. New D-pad, L/R, START/SELECT and combo PNGs are original simple monochrome Vita prompt art generated for this project, not downloaded Kenney art; previous face glyphs remain Kenney CC0. The external Kenney D-pad mirror was located but binary download was unavailable. Font atlases switch only when the same gameplay predicate as input changes. Exact original glyph codes remain user-verified; no default is guessed.

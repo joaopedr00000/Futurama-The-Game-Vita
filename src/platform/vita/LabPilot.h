@@ -43,6 +43,8 @@ inline bool Finite(const NiPoint3& p){return std::isfinite(p.x)&&std::isfinite(p
 inline u64 Now(){return sceKernelGetProcessTimeWide();}
 class Pilot {
     std::vector<std::string> levels;
+    NextLevelButton manualNext;
+    LabButton manualWeapons;
     std::set<std::string> visited, completed, targets;
     std::string level,stage,goalName;
     std::vector<NiPoint3> route;
@@ -386,6 +388,43 @@ class Pilot {
         std::fprintf(stderr,"[lab][goal] level=%s stage=%s goal=%s xyz=%.3f,%.3f,%.3f\n",level.c_str(),stage.c_str(),goalName.c_str(),goal.x,goal.y,goal.z);
         return true;
     }
+    void GrantWeapons(game::LevelData& scene){
+        auto* p=scene.player;
+        if(!p||p->type!=1||p->HasCockpit()||p->health<=0||p->locked||p->ladder||p->ledge||
+           p->stowedWeapon||p->pendingWeapon||!scene.defs||!scene.currentStage)return;
+        std::array<bool,5> owned{};
+        for(auto* o=p->inventory.NextObject(nullptr);o;o=p->inventory.NextObject(o)){
+            auto* w=dynamic_cast<game::Weapon*>(o);
+            if(w&&w->WeaponType()<owned.size())owned[w->WeaponType()]=true;
+        }
+        // Use the same stage -> inventory transfer as the carry loader.
+        // OnPickup selects the last added weapon and updates the HUD.
+        // Weapon constructors append projectile definitions to the registry.
+        // Finish scanning its vector before any Spawn can reallocate it.
+        std::array<game::WeaponDef*,5> available{};
+        for(const auto& entry:scene.defs->Defs()){
+            auto* d=dynamic_cast<game::WeaponDef*>(entry.get());
+            if(!d||d->weaponType>=owned.size()||owned[d->weaponType]||!d->model2)continue;
+            if(d->animations[5].empty()||!p->FindSequence(d->animations[5].c_str()))continue;
+            if(!available[d->weaponType])available[d->weaponType]=d;
+        }
+        unsigned added=0;
+        for(auto* d:available){
+            if(!d)continue;
+            auto* w=d->Spawn(scene,scene.currentStage,ni::NiPoint3{},ni::NiMatrix3{},nullptr);
+            if(!w)continue;
+            w->SetOwner(&p->inventory);
+            if(auto* node=w->GetNode();node&&node->parent)node->parent->DetachChild(node);
+            owned[d->weaponType]=true;
+            ++added;
+        }
+        for(int i=0;i<4;++i)if(owned[i+1])p->SetAmmo(i,game::Player::kMaxAmmo[i]);
+        if(decisionFile){
+            std::fprintf(decisionFile,"manual_L level=%s added=%u owned=%d%d%d%d%d\n",
+                scene.name.c_str(),added,owned[0],owned[1],owned[2],owned[3],owned[4]);
+            std::fflush(decisionFile);
+        }
+    }
     bool Advance(game::app::App& app,const char* reason){
         if(!surveyMode){
             std::fprintf(stderr,"[lab][campaign stopped] level=%s reason=%s genuine_completions=%u; no level skip\n",level.c_str(),reason,unsigned(completed.size()));
@@ -405,18 +444,18 @@ public:
         game::labObserveScriptPolls=true;
         session=Now();
         if(FILE* mode=std::fopen("ux0:data/futurama/lab_survey","r")){surveyMode=true;std::fclose(mode);}
-        std::fprintf(stderr,"[lab][mode] %s\n",surveyMode?"survey":"campaign_no_skip");
+        std::fprintf(stderr,"[lab][mode] %s\n",surveyMode?"survey":"campaign_manual_L_R");
         // Only level IDs accepted by the engine and present in the user's archive.
         for(int a=1;a<=5;++a)for(int b=1;b<=7;++b){
             char name[16];std::snprintf(name,sizeof name,"Level%d-%d",a,b);
             if(game::app::LevelRecords::Index(name)<0)continue;
             if(vfs.Exists(std::string("scripts\\")+name+".Ful") && vfs.Exists(std::string("Levels\\")+name+"\\"+name+".nif"))levels.emplace_back(name);
         }
-        decisionFile=std::fopen("ux0:data/futurama/lab_decisions_0030.log","w");
-        if(decisionFile){std::fprintf(decisionFile,"build=00.30 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
-        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0030.log","w");pickupProbe.file=pickupFile;
-        if(pickupFile){std::fprintf(pickupFile,"build=00.30 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
-        trace=std::fopen("ux0:data/futurama/lab_trace_0030.csv","w");
+        decisionFile=std::fopen("ux0:data/futurama/lab_decisions_0031.log","w");
+        if(decisionFile){std::fprintf(decisionFile,"build=00.31 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
+        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0031.log","w");pickupProbe.file=pickupFile;
+        if(pickupFile){std::fprintf(pickupFile,"build=00.31 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
+        trace=std::fopen("ux0:data/futurama/lab_trace_0031.csv","w");
         if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
         std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
         for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());
@@ -426,7 +465,28 @@ public:
     void Stop(){if(!halted)std::fprintf(stderr,"[lab][manual stop]\n");halted=true;}
     input::GamepadState Drive(game::app::App& app,bool playing,const input::GamepadState& physical){
         if((physical.buttons&48)==48)Stop(); // START+SELECT
-        if(halted)return physical;
+        const auto* active=playing&&app.ingame?app.ingame->Level():nullptr;
+        auto* scene=active?active->level.get():nullptr;
+        const bool pressed=physical.analog[7]!=0;
+        const bool eligible=scene&&!app.LevelName()[0]&&!(physical.buttons&48);
+        const bool grant=manualWeapons.Press(physical.analog[6]!=0,eligible&&!pressed);
+        if(const char* next=manualNext.Poll(pressed,eligible,levels,scene?scene->name:level)){
+            // Request the normal context transition without awarding completion.
+            if(decisionFile){
+                std::fprintf(decisionFile,"manual_R from=%s to=%s\n",scene->name.c_str(),next);
+                std::fflush(decisionFile);
+            }
+            visited.insert(scene->name);
+            app.carry={};app.lives=5;app.SetLevelName(next);
+            route.clear();goalName.clear();havePos=false;
+            return {};
+        }
+        if(grant){GrantWeapons(*scene);return {};}
+        if(halted){
+            auto manual=physical;
+            if(playing)manual.analog[6]=manual.analog[7]=0;
+            return manual;
+        }
         input::GamepadState pad{};
         const u64 now=Now();const bool pulse=now-lastPulse>=400000;
         auto press=[&](unsigned button){if(pulse&&button<pad.analog.size()){pad.analog[button]=255;lastPulse=now;}};

@@ -12,6 +12,26 @@ static void skin_range_test(void){
     for(unsigned i=0;i<9;++i)assert(a[i]==b[i]);
 }
 // Batch kernels
+static void projection_test(void){
+    float m[3][4][4],p[51],uv[34],ref[34];
+    for(unsigned k=0;k<3;++k)for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)
+        m[k][r][c]=((int)((r*3+c*2+k)%9)-4)/7.f;
+    for(unsigned i=0;i<51;++i)p[i]=((int)i-25)/9.f;
+    for(unsigned end=1;end<=17;++end)for(int flip=0;flip<2;++flip){
+        for(unsigned i=0;i<34;++i)uv[i]=ref[i]=-77;
+        for(unsigned i=1;i<end;++i){
+            float v[3]={p[3*i],p[3*i+1],p[3*i+2]};
+            for(unsigned k=0;k<3;++k){
+                float x=v[0],y=v[1],z=v[2];
+                for(unsigned c=0;c<3;++c)
+                    v[c]=x*m[k][0][c]+y*m[k][1][c]+z*m[k][2][c]+m[k][3][c];
+            }
+            ref[2*i]=v[0];ref[2*i+1]=flip?1-v[1]:v[1];
+        }
+        fut_project_uv(p,uv,1,end,m[0],m[1],m[2],flip);
+        assert(!memcmp(uv,ref,sizeof(uv)));
+    }
+}
 static void batch_test(void){
     uint16_t idx[41],dst[41];
     int64_t src[41];
@@ -54,6 +74,7 @@ static void batch_test(void){
     assert(u[0]==4&&u[1]==0&&v[0]==5&&v[1]==6);
 }
 int main(void){
+    projection_test();
     batch_test();
     skin_range_test();
     uint8_t src[64]={0};float p[3]={1,2,3},n[3]={0,1,0},u[2]={.5f,.75f},lut[256];uint32_t col=0x80402010;

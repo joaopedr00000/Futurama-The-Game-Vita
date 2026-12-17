@@ -2,14 +2,14 @@
 #include <string_view>
 
 namespace fut::vita_logs {
-inline constexpr unsigned build = 30;
+inline constexpr unsigned build = 31;
 // Only names emitted by this port, not arbitrary *.log or *.csv.
 constexpr bool Obsolete(std::string_view name, unsigned current = build) {
     if (name == "boot.log" || name == "lab_boot.log" ||
         name == "lab_decisions.log" || name == "lab_pickups.log" ||
         name == "lab_trace.csv" || name == "perf.csv") return true;
     constexpr std::string_view prefixes[] = {
-        "boot_", "lab_boot_", "lab_decisions_", "lab_pickups_", "lab_trace_", "perf_"
+        "boot_", "prompts_", "lab_boot_", "lab_decisions_", "lab_pickups_", "lab_trace_", "perf_"
     };
     for (auto prefix : prefixes) {
         const auto suffix = (prefix == "lab_trace_" || prefix == "perf_") ? ".csv" : ".log";
@@ -35,7 +35,8 @@ static_assert(Obsolete("perf_0026.csv"));
 static_assert(Obsolete("perf_0027.csv"));
 static_assert(Obsolete("perf_0028.csv"));
 static_assert(Obsolete("perf_0029.csv"));
-static_assert(!Obsolete("perf_0030.csv"));
+static_assert(Obsolete("perf_0030.csv"));
+static_assert(!Obsolete("perf_0031.csv"));
 static_assert(!Obsolete("perf_0023.log"));
 static_assert(!Obsolete("perf_0023-1.csv"));
 static_assert(!Obsolete("game.iso"));

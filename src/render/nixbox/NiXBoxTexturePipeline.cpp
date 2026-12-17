@@ -792,6 +792,12 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
             if (none && NeedsNewPass(2, 1, 1)) NewPass();
             while (unclipped != 0) {
                 Stage& u = shadows_[--unclipped];
+#ifdef FUT_VITA
+                // vitaGL backend exposes two samplers. An untextured first
+                // stage cannot feed sampler 1, so use the multiplicative pass.
+                const Pass* prior=CurrentPass();
+                if(prior->next>=2 || (prior->next && !prior->stages[0]->texture)) NewPass();
+#endif
                 u.type = 2;
                 Pass* q = PassWithRoom(1, 1);
                 if (q && AddStage(*q, &u) && passCount_ != 0 && q->count != 0xFFFFFFFFu) SetPassAlpha(*q);

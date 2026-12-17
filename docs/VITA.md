@@ -195,3 +195,37 @@ ambient color and index rebasing. The Vita callback releases the lock every 32 s
 and converts only the 10 bins read by MixVita. Level diagnostics still convert all 32.
 Compare perf_0030.csv with the same route using pack_sample_ms, mesh_hits/misses,
 audio_work_wait_ms, render_ms and frame time. Check sound continuity on hardware.
+
+## 00.31 — projected textures, CPU state changes and button glyphs
+
+The 00.30 capture averaged 21.12 FPS across 1,584 gameplay frames at 247
+draws/frame. The 00.29 capture averaged 504 draws/frame. In windows with
+at least 500 draws/frame, aggregate FPS was 9.55 in 00.29 and 10.39 in 00.30.
+Use comparable draw counts and the same camera path when testing 00.31.
+
+The Vita backend now generates camera-space position UVs for either sampler,
+including meshes without UVs in the first projected stage. Rendered targets
+use inverted V. Additional ordinary shadow stages use a multiplicative pass
+when the two samplers are occupied. Projection runs in C with NEON on ARM.
+Test the direction and edges of the character shadow as the camera turns.
+
+Adjacent single-texture screen draws can keep client enable flags. The default
+path still reissues pointers and binds textures. Clear, swap, external drawing
+and transitions to special passes reset the client state. The existing
+`legacy_gl_state` flag disables this reuse for comparison. Resolution stays
+960×544. See [the prompt mapping](../assets/vita/prompts/README.md) for the
+Latin1 glyph checks and menu/gameplay diagnostics.
+
+**Lab only** — Press R during active play to request the next available level
+in archive order. Release before pressing again. This works with the pilot
+running or stopped. It ignores input during loading, overlays, a pending
+transition or the final level. A manual jump starts with five lives and no
+carry data in the isolated Lab session. It writes a manual_R decision without
+awarding a campaign completion. The normal VPK retains its original R binding.
+
+Press L in the Lab while Fry is on foot to add the missing weapon types that
+have models and compatible draw animations in this level. The inventory uses
+the ordinary pickup path, including HUD and pickup events. Each tap refills
+the owned guns to their normal limits. It does not create weapons for other
+characters or the walker. A simultaneous R takes priority. See manual_L
+entries in lab_decisions_0031.log for the count added and per-type ownership.

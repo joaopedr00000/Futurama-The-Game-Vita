@@ -168,3 +168,42 @@ void fut_ambient(float* colors,unsigned begin,unsigned end,const float* emission
     }
 #endif
 }
+
+// Preserve D3D row-vector evaluation order. No input mesh UVs are required.
+void fut_project_uv(const float* xyz,float* uv,unsigned begin,unsigned end,
+                    const float world[4][4],const float view[4][4],const float tex[4][4],int flip){
+    unsigned i=begin;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    // Keep matrix rows in registers. Each vector computes all four
+    // components of a row-vector transform without gathering columns.
+    const float32x4_t w0=vld1q_f32(world[0]),w1=vld1q_f32(world[1]),w2=vld1q_f32(world[2]),w3=vld1q_f32(world[3]);
+    const float32x4_t v0=vld1q_f32(view[0]),v1=vld1q_f32(view[1]),v2=vld1q_f32(view[2]),v3=vld1q_f32(view[3]);
+    const float32x2_t t0=vld1_f32(tex[0]),t1=vld1_f32(tex[1]),t2=vld1_f32(tex[2]),t3=vld1_f32(tex[3]);
+    for(;i<end;++i){
+        const float* p=xyz+3*i;
+        float32x4_t w=vmulq_n_f32(w0,p[0]);
+        w=vmlaq_n_f32(w,w1,p[1]);
+        w=vaddq_f32(vmlaq_n_f32(w,w2,p[2]),w3);
+        float32x4_t v=vmulq_lane_f32(v0,vget_low_f32(w),0);
+        v=vmlaq_lane_f32(v,v1,vget_low_f32(w),1);
+        v=vaddq_f32(vmlaq_lane_f32(v,v2,vget_high_f32(w),0),v3);
+        float32x2_t t=vmul_lane_f32(t0,vget_low_f32(v),0);
+        t=vmla_lane_f32(t,t1,vget_low_f32(v),1);
+        t=vadd_f32(vmla_lane_f32(t,t2,vget_high_f32(v),0),t3);
+        if(flip)t=vset_lane_f32(1-vget_lane_f32(t,1),t,1);
+        vst1_f32(uv+2*i,t);
+    }
+#else
+    const float (*mat[3])[4]={world,view,tex};
+    for(;i<end;++i){
+        float v[3]={xyz[3*i],xyz[3*i+1],xyz[3*i+2]};
+        for(unsigned k=0;k<3;++k){
+            const float (*m)[4]=mat[k];
+            float x=v[0],y=v[1],z=v[2];
+            for(unsigned c=0;c<(k==2?2u:3u);++c)
+                v[c]=x*m[0][c]+y*m[1][c]+z*m[2][c]+m[3][c];
+        }
+        uv[2*i]=v[0];uv[2*i+1]=flip?1-v[1]:v[1];
+    }
+#endif
+}

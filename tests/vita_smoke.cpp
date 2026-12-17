@@ -127,6 +127,25 @@ static void PhysicalControls() {
 }
 static void LabControls(){
     using namespace vita_lab;
+    LabButton weapons;
+    assert(weapons.Press(true,true));
+    assert(!weapons.Press(true,true));
+    assert(!weapons.Press(false,true));
+    assert(!weapons.Press(true,false));
+    assert(!weapons.Press(true,true));
+    assert(!weapons.Press(false,true));
+    assert(weapons.Press(true,true));
+    NextLevelButton next;
+    const std::vector<std::string> levels={"Level1-1","Level1-3","Level2-1"};
+    assert(next.Poll(true,true,levels,levels[0])==levels[1]);
+    assert(!next.Poll(true,true,levels,levels[1]));
+    assert(!next.Poll(false,true,levels,levels[1]));
+    assert(!next.Poll(true,false,levels,levels[1]));
+    assert(!next.Poll(true,true,levels,levels[1]));
+    next.Poll(false,true,levels,levels[1]);
+    assert(next.Poll(true,true,levels,levels[1])==levels[2]);
+    next.Poll(false,true,levels,levels[2]);
+    assert(!next.Poll(true,true,levels,levels[2]));
     auto a=CameraStick(1,0,1,0,0,1,1);
     assert(a.x==0 && a.y==1);
     auto b=CameraStick(0,1,1,0,0.6f,0.8f,0.7f);
@@ -144,6 +163,22 @@ static void LabControls(){
     assert(StepJump(true,true,false,1,2,0,2000000));
 }
 static void PromptDetection(){
+    struct Row{
+        unsigned uScale=512,vScale=256;
+        unsigned X(unsigned i)const{
+            constexpr unsigned at[]={225,250,275,301,326,354,382,416,440,471,496};
+            return at[i-16];
+        }
+        unsigned Width(unsigned i)const{return X(i+1)-X(i)-2;}
+        unsigned Height(unsigned)const{return 21;}
+        unsigned Y(unsigned)const{return 235;}
+    } row;
+    assert(text::RetailPromptRow(row));
+    row.vScale=512;
+    assert(!text::RetailPromptRow(row));
+    const char* expected[]={"cross","circle","square","triangle","dpad_left","dpad_right","triangle","square","cross","circle"};
+    for(unsigned i=0;i<10;++i)
+        assert(input::VitaPromptIcon(text::RetailIcons[i],true)==expected[i]);
     std::array<uint8_t,24*24*4> pixels{};
     const unsigned char colors[4][3]={{20,200,20},{210,20,20},{20,40,220},{210,200,20}};
     for(int k=0;k<4;++k){

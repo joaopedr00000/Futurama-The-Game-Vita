@@ -2,7 +2,27 @@
 #include "game/input/Pad.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <vector>
 namespace fut::vita_lab {
+// Consume every R edge, including during loading, so holding R cannot
+// queue another transition when the next session becomes ready.
+struct LabButton {
+    bool down=false;
+    bool Press(bool pressed,bool ready){
+        const bool edge=pressed&&!down;
+        down=pressed;
+        return edge&&ready;
+    }
+};
+struct NextLevelButton : LabButton {
+    const char* Poll(bool pressed,bool ready,const std::vector<std::string>& levels,const std::string& current){
+        if(!Press(pressed,ready))return nullptr;
+        for(size_t i=0;i+1<levels.size();++i)
+            if(levels[i]==current)return levels[i+1].c_str();
+        return nullptr;
+    }
+};
 struct Stick { float x=0,y=0; };
 // Solve world direction = forward * Y + right * X, even for skew camera axes.
 inline Stick CameraStick(float dx,float dz,float ax,float az,float bx,float bz,float speed){

@@ -556,7 +556,13 @@ void D3D11Device::Swap(u32){
     // The back buffer is vitaGL's display surface. No screen-sized FBO or blit.
     impl_->ResetClient();
     glBindFramebuffer(GL_FRAMEBUFFER,0);
-    vglSwapBuffers(GL_FALSE);
+    // Diagnostic only: force completion of queued GXM work before presentation.
+    // Includes scene termination/driver overhead and only the unfinished tail,
+    // not GPU execution time. Never use this profile for the normal game.
+    if(vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::GpuDrain){
+        VD_SCOPE(GpuDrainWait);glFinish();
+    }
+    { VD_SCOPE(SwapWait);vglSwapBuffers(GL_FALSE); }
     impl_->InvalidateState();
     impl_->Sweep();
 }

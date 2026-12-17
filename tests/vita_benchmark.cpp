@@ -7,8 +7,9 @@ int main(){
     assert(d.Advance(t,t+50000)==t+50000);
     assert(d.Advance(t+50000,t+50100)==t+83333);
     for(unsigned i=0;i<suiteSize;++i){assert(Select(i));assert(!std::strcmp(config.level,scenes[i/variantsPerScene]));assert(config.variant==variants[i%variantsPerScene]);}
-    assert(suiteSize==9&&!Select(suiteSize));
+    assert(suiteSize==12&&!Select(suiteSize));
     assert(Parse("reuse_ui",config.variant)&&config.variant==Variant::ReuseUI);
+    assert(Parse("gpu_drain",config.variant)&&config.variant==Variant::GpuDrain);
     Variant v;assert(Parse("pack256",v)&&v==Variant::Pack256);
     assert(!Parse("bad",v)&&LevelSyntax("Level3-5")&&!LevelSyntax("../x"));
 }

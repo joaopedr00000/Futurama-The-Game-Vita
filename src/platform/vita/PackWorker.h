@@ -70,6 +70,7 @@ class PackWorker {
 public:
     std::array<WorkStats,unsigned(WorkKind::Count)> stats{};
     unsigned Count() const{return workers;}
+    SceUID ThreadId(unsigned i)const{return i<workers?lanes[i].thread:-1;}
     bool Start(int mask){
         if(started)return workers!=0;started=true;
         for(int bit:{0x20000,0x40000})if(mask&bit)StartLane(bit);

@@ -5,6 +5,7 @@
 #include <atomic>
 namespace fut::vita_cpu {
 inline std::atomic<int> audioMask{0x40000};
+inline std::atomic<int> audioThreadId{-1};
 inline int mainMask=0x30000;
 inline int packMask=0x20000;
 inline int Probe(SceSize,void*) {
@@ -34,7 +35,7 @@ inline void Apply(const char* role,int mask){
     const int after=sceKernelGetThreadCpuAffinityMask(tid);
     std::fprintf(stderr,"[cpu][affinity] role=%s tid=0x%X requested=0x%X before=0x%X result=0x%X effective=0x%X\n",role,unsigned(tid),mask,unsigned(before),unsigned(rc),unsigned(after));
 }
-inline void Audio(){Apply("SDL_audio",audioMask.load(std::memory_order_acquire));}
+inline void Audio(){Apply("SDL_audio",audioMask.load(std::memory_order_acquire));audioThreadId.store(sceKernelGetThreadId(),std::memory_order_release);}
 inline void Main(){Apply("game_main",mainMask);}
 }
 #endif

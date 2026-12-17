@@ -197,6 +197,9 @@ private:
     u32 stateFlip1FC_ = 0;                            // NiXBoxRenderState +0x1FC (L: 0)
     // The screen textures' property state +0x5A8 (a new one per draw in the original, 0x0014C600).
     ni::NiPointer<ni::NiPropertyState> screenTextureState_;
+#ifdef FUT_VITA
+    std::shared_ptr<NiXBoxTexturePipeline> screenTexturePipeline_;
+#endif
 
     // The game's NiAlphaAccumulator (vtable 0x0029521C), the renderer's own +8.
     struct Accumulator : ni::NiAccumulator {

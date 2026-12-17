@@ -5,6 +5,7 @@
 #ifdef FUT_VITA
 #include "render/nixbox/VitaTriangles.h"
 #include "platform/vita/Diagnostics.h"
+#include "platform/vita/BenchmarkConfig.h"
 #endif
 #include "core/CrtQsort.h"
 #include "engine/ni/NiCull.h"
@@ -439,7 +440,16 @@ void NiXBoxRenderer::DrawScreenTexture(ni::NiScreenTexture& t) {   // orig: 0x00
         z->flags = u16(3 & ~3u);
         ps->slot[ni::NiPropertyState::kZBuffer] = z;
         auto* rsp = new NiXBoxPipelineProperty;       // new(0x1C) 0x001176A0, +0x18 = the holder (0x001463B0)
-        rsp->pipeline = pipeline_->MakeScreenTexturePipeline();   // new(0x2FE0) 0x001602B0(renderer)
+#ifdef FUT_VITA
+        if(vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::ReuseUI){
+            if(!screenTexturePipeline_){screenTexturePipeline_=pipeline_->MakeScreenTexturePipeline();++vita_diag::uiPipelineCreates;}
+            rsp->pipeline=screenTexturePipeline_;
+        }else{
+            rsp->pipeline=pipeline_->MakeScreenTexturePipeline();++vita_diag::uiPipelineCreates;
+        }
+#else
+        rsp->pipeline = pipeline_->MakeScreenTexturePipeline();
+#endif   // new(0x2FE0) 0x001602B0(renderer)
         ps->slot[ni::NiPropertyState::kRendererSpecific] = rsp;
         if (t.texturing) ps->slot[ni::NiPropertyState::kTexturing] = t.texturing.Get();
         screenTextureState_ = ps;
@@ -979,10 +989,15 @@ void NiXBoxRenderer::DrawGeometry(ni::NiGeometryData* data, ni::NiSkinInstance* 
     if (sets > 4) sets = 4;                           // DAT_002D8670
     if (!propertyState) return;                       // (the original reads the null state)
     const ni::NiPropertyState& props = *propertyState;
+#ifdef FUT_VITA
+    vita_diag::PassScope passScope;
+#endif
     // (the property state's renderer-specific property +0x18 with a shader object: none in this game, L)
-    pipeline_->Begin(props);                          // 0x0015AAF0
-    state_->UpdateRenderState(props);                 // 0x00159D60
-    const u32 passFlags = pipeline_->BuildPasses(props, effectState, sets);   // 0x00159EE0 -> vf08 0x001643F0
+    u32 passFlags;
+    { VD_SCOPE(PipelineBuild);
+      pipeline_->Begin(props);
+      state_->UpdateRenderState(props);
+      passFlags=pipeline_->BuildPasses(props,effectState,sets); }   // 0x00159EE0 -> vf08 0x001643F0
     state_->SetComplex(RS_VERTEXBLEND, state_->vertexBlendTable[0]);   // (the cache +0x674 vs +0xE8)
     if (!(passFlags & 0x800000)) SetWorldTransform(world);   // 0x00148A30 (+0x32C = the bound)
     if (!(passFlags & 0x10000000)) {                  // 0x0015C010(effects, texturing +0x28, vertex colour +0x2C)
@@ -997,12 +1012,15 @@ void NiXBoxRenderer::DrawGeometry(ni::NiGeometryData* data, ni::NiSkinInstance* 
     if (!(passFlags & 0x40000000)) {
         bool more = true;
         while (more) {
-            const u32 f = pipeline_->NextPass();      // 0x00159EF0 -> vf0C 0x00162940
+            u32 f; { VD_SCOPE(PipelinePass); f=pipeline_->NextPass(); }      // 0x00159EF0 -> vf0C 0x00162940
             more = (f & 0xFFFF) != 0;
             if (passIndex == 1) state_->SetDeferred(RS_FOGENABLE, 0, 0x2000);   // (the second pass on)
             else ++passIndex;
             if (f & 0x40000000) continue;
-            if (drawn++ == 0 && !(f & 0x2000000) && data) UpdateBuffers(rd, *data, skin);   // 0x00146FB0
+            if (drawn++ == 0 && !(f & 0x2000000) && data) { VD_SCOPE(GeometryBuffers); UpdateBuffers(rd,*data,skin); }
+#ifdef FUT_VITA
+            vita_diag::passOrdinal=drawn;
+#endif   // 0x00146FB0
             if (!(f & 0x8000000)) pipeline_->ApplyPixelShader();   // 0x00159FA0
             if (!rd.chip) break;                      // (the original reads the null chip's buffer)
             if (!(f & 0x20000000)) {

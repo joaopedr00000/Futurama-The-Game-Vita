@@ -293,7 +293,8 @@ void Session::PreloadNeighbours(bool loadedOnly, bool twoAhead) {   // orig: 0x0
     }
 }
 
-void Session::UpdateStageStreaming() {                // orig: 0x000C70C0 (docs/analysis/stage_streaming_port.md 1)
+void Session::UpdateStageStreaming() {
+    VD_SCOPE(StageStreaming);                // orig: 0x000C70C0 (docs/analysis/stage_streaming_port.md 1)
     LevelData& level = *out_.level;
     if (!level.camera) return;                        // (the original always has S+0x8C)
     const ni::NiPoint3 camPos = level.camera->position;   // (S+0x8C)+0x48
@@ -509,11 +510,11 @@ void Session::Update() {                              // orig: 0x000C8C30
 void Session::UpdatePlay() {                          // orig: 0x000C8C30, the play branch (session_update.md 2.2)
     LevelData& level = *out_.level;
     const f32 dt = g_frameStep;
-    out_.animations.Advance(dt);                      // 1: LevelAnimation::Advance for each
+    { VD_SCOPE(UpdateAnim); out_.animations.Advance(dt); }                      // 1: LevelAnimation::Advance for each
     // 2: the AI manager update 0x00031850 (S+0x114 set): Group::Update 0x00030E30 on every group, newest first (the
     // next one is read after the update).
-    for (size_t i = 0; i < level.aiGroups.size(); ++i) level.aiGroups[i]->Update(level);
-    for (size_t i = 0; i < level.stages.size(); ++i) level.stages[i]->Update();   // 3: Stage::Update 0x000CDBE0
+    { VD_SCOPE(UpdateAI); for (size_t i = 0; i < level.aiGroups.size(); ++i) level.aiGroups[i]->Update(level); }
+    { VD_SCOPE(UpdateStages); for (size_t i = 0; i < level.stages.size(); ++i) level.stages[i]->Update(); }   // 3: Stage::Update 0x000CDBE0
     // NOT PORTED (4): the sound listener (the scene camera, App+0xF0 vf20).
     // 5 (0x000C8D12): a backdrop that is not backdrop_static.nif (+0x2C) follows the scene camera: its translate =
     // the camera's world translate (S+0x8C +0x30 +0xA0, the last frame's), then Update(0, 1). (No null test of the
@@ -523,21 +524,25 @@ void Session::UpdatePlay() {                          // orig: 0x000C8C30, the p
         level.backdrop->UpdateDownwardPass(0.0f, true);
     }
     // 6: characters, pass 0 (vf58(dt, 0)), in list order.
-    for (size_t i = 0; i < level.characters.size(); ++i) level.characters[i]->Update(dt, 0);
+    { VD_SCOPE(UpdateCharacters0); for (size_t i = 0; i < level.characters.size(); ++i) level.characters[i]->Update(dt, 0); }
     // 7: the level's own objects: vf08 Tick, deleted when it returns false (the next one is taken first).
-    for (GameObject* o = level.NextObject(nullptr); o;) {
+    { VD_SCOPE(UpdateObjects);
+      for (GameObject* o = level.NextObject(nullptr); o;) {
         GameObject* next = level.NextObject(o);
         if (!o->Tick()) delete o;
         o = next;
+      }
     }
     // 8: the physics step (Physic vf01 / vf02).
     if (level.physic) {
+        VD_SCOPE(UpdatePhysics);
         level.physic->Accumulate(dt);
         level.physic->Step();
     }
     // 9: the dialogue display 0x000D7800 (DAT_002EBDAC->Update(dt): the current dialogue's tracks, the lip sync).
-    if (level.dialogue) level.dialogue->Update(dt);
+    { VD_SCOPE(UpdateDialogue); if (level.dialogue) level.dialogue->Update(dt); }
     // 10: characters, pass 1 (vf58(dt, 1)); false = delete (the next one is taken first).
+    { VD_SCOPE(UpdateCharacters1);
     for (size_t i = 0; i < level.characters.size();) {
         Character* c = level.characters[i];
         if (c->Update(dt, 1)) {
@@ -546,16 +551,19 @@ void Session::UpdatePlay() {                          // orig: 0x000C8C30, the p
             delete c;                                 // (unlinks itself from the list)
         }
     }
+    }
     // 11: Camera::Update for each camera of S+0x88 (one per level).
+    { VD_SCOPE(UpdateCameraHud);
     if (level.camera) level.camera->Update(dt);
     // 12: the HUD's elements vf01 (0x000E58E0, gated by the HUD's byte +0: 1 from its ctor 0x000E5470).
     if (level.hud) level.hud->Update();
+    }
     // NOT PORTED (13): BindCameraRecords 0x000DAE50.
     // 14: the active pad's disabled countdown (0x000C8E4A: Input_GetActivePad 0x0009B720 -> DecrementDisabled(1)
     // 0x0009B9F0, no null check): a button a script Button trigger polls stays hidden from the player for 0x14 steps.
     if (input::InputSystem* in = level.input)
         if (input::Pad* pad = in->activePad ? in->activePad : in->pads[0]) pad->DecrementDisabled(1);
-    if (level.script) script::ProgramUpdate(level.script, dt);   // 15: ScriptProgram::Update(S+0xA8, dt)
+    { VD_SCOPE(UpdateScript); if (level.script) script::ProgramUpdate(level.script, dt); }   // 15: ScriptProgram::Update(S+0xA8, dt)
     // 16: the play clocks.
     playSeconds = F(double(dt) + playSeconds);
     if (3600.0f <= playSeconds) {
@@ -974,7 +982,7 @@ void Session::Render(f32 realDt) {                    // orig: 0x000C8F20
     // orig: 0x000C9211: while the pause menu is shown ((Ingame ctx+0x14)+0x24) the level's animations, objects,
     // stages, lights and the player's vf0C are skipped (LevelLoadOptions::pauseShown)
     const bool paused = o_.pauseShown && o_.pauseShown();
-    if (!paused) RenderObjects(realDt);               // (the pause jumps straight to the clear, 0x000C9223)
+    if (!paused) { VD_SCOPE(RenderObjects); RenderObjects(realDt); }               // (the pause jumps straight to the clear, 0x000C9223)
     // orig: 0x000C92E7: App->vf14() (the renderer; no null test) vf44(0, DAT_002D67E0): the clear between the objects'
     // render and the camera's Click (the flags Camera::Apply just set: 4, or 5 with the fog)
     if (ni::NiRenderer* r = o_.renderer) r->ClearBuffer(nullptr, g_clearFlags);
@@ -986,7 +994,7 @@ void Session::Render(f32 realDt) {                    // orig: 0x000C8F20
             vita_diag::characterRoots[vita_diag::characterRootCount++]=ch->GetNode();
     }
     #endif
-    if (level.camera) level.camera->Click();          // orig: Camera 0x00012410 (the cull pass: NiCull.h)
+    { VD_SCOPE(CullScene); if (level.camera) level.camera->Click(); }          // orig: Camera 0x00012410 (the cull pass: NiCull.h)
     {
 #ifdef FUT_VITA
         vita_diag::KindScope ui(vita_diag::DrawKind::UI);

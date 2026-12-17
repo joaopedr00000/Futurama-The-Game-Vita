@@ -6,6 +6,7 @@
 #include "engine/ni/NiMath.h"
 #include "engine/ni/NiRenderer.h"
 #include "engine/ni/NiStream.h"
+#include "platform/vita/Diagnostics.h"
 
 #include <algorithm>
 #include <bit>
@@ -164,8 +165,14 @@ bool NiCullPass::OutsideFrustum(const NiAVObject& o) {   // orig: 0x00101A40
     return false;
 }
 
-void NiCullPass::Cull(NiAVObject* o) {                // orig: 0x00101AC0
+void NiCullPass::Cull(NiAVObject* o) {
+#ifdef FUT_VITA
+    if(vita_diag::drawAudit)++vita_diag::cullVisited;
+#endif                // orig: 0x00101AC0
     if (o->flags & kNiAVHidden) {                     // AppCulled
+        #ifdef FUT_VITA
+        if(vita_diag::drawAudit)++vita_diag::cullRejected;
+        #endif
         o->OnNotDrawn();
         return;
     }
@@ -176,6 +183,9 @@ void NiCullPass::Cull(NiAVObject* o) {                // orig: 0x00101AC0
     const std::bitset<128> savedMask = passed;
     const u32 savedActive = active;
     if (OutsideFrustum(*o)) {
+#ifdef FUT_VITA
+        if(vita_diag::drawAudit)++vita_diag::cullRejected;
+#endif
         o->OnNotDrawn();
     } else {
         o->framesNotDrawn = 0;                        // 0x00101B33

@@ -937,13 +937,28 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(!d.stateCache&&!d.batch)d.ResetClient();
     if(!constantCache){d.projectionValid=d.modelValid=d.viewportValid=d.depthValid=d.fogValid=false;d.lightingState=-1;}
     if(vita_diag::drawAudit){
+        VD_SCOPE(DrawAudit);
         uint64_t h=1469598103934665603ull;
         h=vita_diag::HashMaterial(h,&material,sizeof material);
         h=vita_diag::HashMaterial(h,&tex,sizeof tex);h=vita_diag::HashMaterial(h,&tex1,sizeof tex1);
         h=vita_diag::HashMaterial(h,&raster,sizeof raster);
         h=vita_diag::HashMaterial(h,textureState[0],sizeof(textureState[0]));
         if(second)h=vita_diag::HashMaterial(h,textureState[1],sizeof(textureState[1]));
-        vita_diag::CountDraw(h);
+        uint64_t candidate=0;
+        // Only a potential consecutive merge: same complete state and transform,
+        // ordinary opaque triangle list. No claim that matching hashes prove
+        // buffer compatibility, resource lifetime, or legal batching.
+        if(simple&&primitive==PT_TRIANGLELIST&&target==d.screen&&!rs[RS_ALPHABLENDENABLE]&&!rs[RS_STENCILENABLE]&&!rs[RS_ALPHATESTENABLE]&&vita_diag::passOrdinal==1&&
+           (vita_diag::drawKind==vita_diag::DrawKind::Rigid||vita_diag::drawKind==vita_diag::DrawKind::Character)){
+            candidate=vita_diag::HashMaterial(h,rs,sizeof(renderState));
+            candidate=vita_diag::HashMaterial(candidate,&fvf,sizeof fvf);
+            candidate=vita_diag::HashMaterial(candidate,&transforms[TS_WORLD],sizeof(D3DMATRIX));
+            candidate=vita_diag::HashMaterial(candidate,&transforms[TS_VIEW],sizeof(D3DMATRIX));
+            candidate=vita_diag::HashMaterial(candidate,&transforms[TS_PROJECTION],sizeof(D3DMATRIX));
+            candidate=vita_diag::HashMaterial(candidate,&viewport,sizeof viewport);
+            if(!activeLights.empty())candidate=vita_diag::HashMaterial(candidate,activeLights.data(),activeLights.size()*sizeof(activeLights[0]));
+        }
+        vita_diag::CountDraw(h,candidate);
     }
     ++draws_;
 }

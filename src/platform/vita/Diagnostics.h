@@ -10,8 +10,8 @@
 #include <algorithm>
 #include <array>
 namespace fut::vita_diag {
-enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, InputService, AudioService, SaveService, AudioVoices, AudioSpatial, AudioPublish, AudioWork, AudioStatus, AudioWorkWait, AudioWorkHeld, ObjectCreate, ObjectLink, TextureDecode, Count };
-inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot","input_service","audio_service","save_service","audio_voices","audio_spatial","audio_publish","audio_work","audio_status","audio_work_wait","audio_work_held","object_create","object_link","texture_decode"};
+enum Phase { Frame, Stream, SoundRequests, Services, Update, Render, Movie, Clear, Overlay, Present, Draw, Pack, Texture, Submit, File, Disc, Skin, Pilot, InputService, AudioService, SaveService, AudioVoices, AudioSpatial, AudioPublish, AudioWork, AudioStatus, AudioWorkWait, AudioWorkHeld, ObjectCreate, ObjectLink, TextureDecode, UpdateAnim, UpdateAI, UpdateStages, UpdateCharacters0, UpdateObjects, UpdatePhysics, UpdateDialogue, UpdateCharacters1, UpdateCameraHud, UpdateScript, StageStreaming, RenderObjects, CullScene, PipelineBuild, PipelinePass, GeometryBuffers, DrawAudit, Count };
+inline constexpr const char* names[Count]={"frame","stream","sound_requests","services","update","render","movie","clear","overlay","present","draw","vertex_pack","texture","submit","file","disc","skin","pilot","input_service","audio_service","save_service","audio_voices","audio_spatial","audio_publish","audio_work","audio_status","audio_work_wait","audio_work_held","object_create","object_link","texture_decode","update_anim","update_ai","update_stages","update_characters0","update_objects","update_physics","update_dialogue","update_characters1","update_camera_hud","update_script","stage_streaming","render_objects","cull_scene","pipeline_build","pipeline_pass","geometry_buffers","draw_audit"};
 struct Stat { uint64_t total=0,max=0; unsigned count=0; };
 inline Stat stats[Count]{}, frameStats[Count]{};
 inline unsigned frame=0, sampledFrames=0, errors=0, skipped=0, uploads=0, hits=0, files=0, misses=0;
@@ -31,7 +31,17 @@ struct KindScope {
 inline std::array<unsigned,unsigned(DrawKind::Count)> drawKinds{};
 inline std::array<uint64_t,2048> materialTable{};
 inline unsigned repeatedMaterials=0,materialOverflow=0;
-inline void CountDraw(uint64_t hash){
+inline unsigned passOrdinal=0,cullVisited=0,cullRejected=0,uiPipelineCreates=0;
+inline std::array<unsigned,unsigned(DrawKind::Count)> laterPasses{},adjacentCandidates{};
+inline uint64_t previousBatchKey=0;
+inline DrawKind previousBatchKind=DrawKind::Unknown;
+struct PassScope {unsigned saved;PassScope():saved(passOrdinal){passOrdinal=0;}~PassScope(){passOrdinal=saved;}};
+inline void CountDraw(uint64_t hash,uint64_t candidate=0){
+    if(!drawAudit)return;
+    const auto k=unsigned(drawKind);
+    if(passOrdinal>1)++laterPasses[k];
+    if(candidate&&candidate==previousBatchKey&&drawKind==previousBatchKind)++adjacentCandidates[k];
+    previousBatchKey=candidate;previousBatchKind=drawKind;
     if(!drawAudit)return;
     ++drawKinds[unsigned(drawKind)];
     hash=hash?hash:1;
@@ -49,10 +59,10 @@ inline uint64_t HashMaterial(uint64_t h,const void* bytes,size_t n){
 inline uint64_t Now(){return sceKernelGetProcessTimeWide();}
 struct Scope {
     Phase p; uint64_t start; bool sampled;
-    explicit Scope(Phase phase):p(phase),start(0),sampled(verbose||(p!=Draw&&p!=Pack&&p!=Submit)||frame%8==0){if(sampled)start=Now();}
+    explicit Scope(Phase phase):p(phase),start(0),sampled(verbose||((p!=Draw&&p!=Pack&&p!=Submit&&p!=PipelineBuild&&p!=PipelinePass&&p!=GeometryBuffers&&p!=DrawAudit))||frame%8==0){if(sampled)start=Now();}
     ~Scope(){ if(!sampled)return;const auto us=Now()-start; for(auto* s:{&stats[p],&frameStats[p]}) {s->total+=us;s->max=std::max(s->max,us);++s->count;} }
 };
-inline void Begin(unsigned n){frame=n;if(drawAudit){drawKinds.fill(0);materialTable.fill(0);repeatedMaterials=materialOverflow=0;}if(verbose||frame%8==0)++sampledFrames;for(auto& s:frameStats)s={};}
+inline void Begin(unsigned n){frame=n;drawKinds.fill(0);laterPasses.fill(0);adjacentCandidates.fill(0);previousBatchKey=0;previousBatchKind=DrawKind::Unknown;repeatedMaterials=materialOverflow=cullVisited=cullRejected=uiPipelineCreates=0;if(drawAudit)materialTable.fill(0);if(verbose||frame%8==0)++sampledFrames;for(auto& s:frameStats)s={};}
 inline void Error(const char* kind,const char* name,const char* reason,int code=0){
     ++errors;
     // Avoid a failing draw flooding synchronous storage writes. Full detail opt-in.

@@ -28,20 +28,49 @@ u32 VpMemoryMap::Map(const u8* data, u32 bytes, u32 pageOffset) {
     }
     const u32 phys = static_cast<u32>(at) + pageOffset;
     ranges_[phys] = {data, bytes};
+#ifdef FUT_VITA
+    cached_=false;
+#endif
     return phys;
 }
 
-void VpMemoryMap::MapAt(u32 phys, const u8* data, u32 bytes) { ranges_[phys] = {data, bytes}; }
+void VpMemoryMap::MapAt(u32 phys, const u8* data, u32 bytes) {
+    ranges_[phys] = {data, bytes};
+#ifdef FUT_VITA
+    cached_=false;
+#endif
+}
 
-void VpMemoryMap::Unmap(u32 phys) { ranges_.erase(phys); }
+void VpMemoryMap::Unmap(u32 phys) {
+#ifdef FUT_VITA
+    cached_=false;
+#endif
+    ranges_.erase(phys);
+}
 
 bool VpMemoryMap::Read(u32 phys, u8* dst, u32 n) const {
+#ifdef FUT_VITA
+    if(cached_&&phys>=cachedStart_&&u64(phys)<cachedUntil_){
+        const u32 off=phys-cachedStart_;
+        const u32 k=std::min(n,cachedRange_.bytes-off);
+        std::memcpy(dst,cachedRange_.data+off,k);
+        if(k<n)std::memset(dst+k,0,n-k);
+        return k==n;
+    }
+#endif
     std::memset(dst, 0, n);
     auto it = ranges_.upper_bound(phys);
     if (it == ranges_.begin()) return false;
+#ifdef FUT_VITA
+    const u64 upper=it==ranges_.end()?0x100000000ull:u64(it->first);
+#endif
     --it;
     const u32 off = phys - it->first;
     if (off >= it->second.bytes) return false;
+#ifdef FUT_VITA
+    cachedStart_=it->first;cachedRange_=it->second;
+    cachedUntil_=std::min(upper,u64(cachedStart_)+cachedRange_.bytes);cached_=true;
+#endif
     const u32 k = std::min(n, it->second.bytes - off);
     std::memcpy(dst, it->second.data + off, k);
     return k == n;
@@ -255,7 +284,12 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     const Format f = DecodeFormat(r.fmt);
     const bool stereo = f.stereo;
     const s32 pitch = PitchValue(r);
-    const u64 step = pitch == 0 ? (1ull << 32) : PitchStep(pitch);    // L9: the target registers apply from the frame's start
+#ifdef FUT_VITA
+    if(pitch!=run.cachedPitch){run.cachedPitch=pitch;run.cachedStep=pitch==0?(1ull<<32):PitchStep(pitch);}
+    const u64 step=run.cachedStep;
+#else
+    const u64 step = pitch == 0 ? (1ull << 32) : PitchStep(pitch);
+#endif    // L9: the target registers apply from the frame's start
     u8 bins[8];
     u16 att[8];
     SlotBins(r, bins);
@@ -264,10 +298,20 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     for (u32 k = 0; k < 8; ++k) gain[k] = gain_[att[k]];
     // HRTF (3D voices): the HRIR entry's 31 tap pairs and the signed interaural delay (H: the upload 0x0024CB6A)
     const bool hrtf = r.hrtf != kNoHrtf;
+#ifdef FUT_VITA
+    auto* tapL=run.tapL.data();auto* tapR=run.tapR.data();
+    s32 itd=0;
+    if(hrtf){
+        const auto& w=fe_.Hrir(r.hrtf);
+        // Compare words, not the entry number: the VP can overwrite a slot.
+        if(!run.tapsValid||run.tapWords!=w){
+            run.tapWords=w;run.tapsValid=true;
+#else
     s16 tapL[32] = {}, tapR[32] = {};  // pad the 31-tap filter with a zero
     s32 itd = 0;
     if (hrtf) {
         const auto& w = fe_.Hrir(r.hrtf);
+#endif
         for (u32 i = 0; i < 15; ++i) {
             tapL[2 * i] = HrirTap(w[i] & 0xFF);
             tapR[2 * i] = HrirTap((w[i] >> 8) & 0xFF);
@@ -277,6 +321,10 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
         tapL[30] = HrirTap(w[15] & 0xFF);
         tapR[30] = HrirTap((w[15] >> 8) & 0xFF);
         itd = static_cast<s32>(w[15]) >> 25;
+#ifdef FUT_VITA
+            run.itd=itd;
+        } else itd=run.itd;
+#endif
     }
     // L4: which ear is delayed by a positive ITD; the ITD unit is one 48 kHz sample
     const u32 delayL = (itd > 0) == hw_.positiveItdDelaysLeft && itd != 0 ? static_cast<u32>(std::abs(itd)) : 0;
@@ -284,6 +332,10 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
     const u32 filterMode = (r.misc >> 16) & 3;    // 3 = I3DL2 (FCB: direct HF low, room HF high) (O / L5)
     const u32 bits = hw_.interpolationBits;
     const bool streamVoice = (r.fmt & kFmtStream) != 0;
+#ifdef FUT_VITA
+    u8 activeSlots[8];u32 activeCount=0;
+    for(u32 k=0;k<8;++k)if(gain[k])activeSlots[activeCount++]=u8(k);
+#endif
     for (u32 i = 0; i < kFrame; ++i) {
         // 48 kHz streams at unity pitch need one fetch per channel, including at ADPCM block boundaries.
         const bool fractional = u32(run.pos) != 0;
@@ -338,8 +390,13 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
             ear[1] = static_cast<s32>(rr >> hw_.hrirShift);
             if (levels_) levels_->hrtf.Add(ear[0], 0x8000), levels_->hrtf.Add(ear[1], 0x8000);
         }
+#ifdef FUT_VITA
+        for(u32 slot=0;slot<activeCount;++slot){
+            const u32 k=activeSlots[slot];
+#else
         for (u32 k = 0; k < 8; ++k) {
             if (gain[k] == 0) continue;
+#endif
             s32 x = s[SlotChannel(k, stereo)];
             if (hrtf && k < 4) x = ear[k >> 1];    // L4: slots 0, 1 = left ear, 2, 3 = right ear
             if (filterMode == 3) {                // L5: slots 0-3 the direct path, slot 4 the room (I3DL2) send

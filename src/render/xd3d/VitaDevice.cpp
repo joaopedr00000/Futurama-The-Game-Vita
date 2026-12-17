@@ -173,10 +173,12 @@ struct D3D11Device::Impl {
         std::vector<u8> original;
         GLuint vbo=0;
         unsigned stable=0, vboBytes=0;
+        u32 lastUse=0;
         std::array<size_t,5> offsets{};
     };
     Packed scratch;
     std::array<PackSlot,64> packCache;
+    u32 cacheClock=0;
     struct IndexSlot {
         const u16* address=nullptr;
         std::vector<u16> source,rebased;
@@ -605,10 +607,25 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
     const std::array<u32,7> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
     const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=24&&!renderState[RS_STENCILENABLE];
-    auto* slot=useCache?&d.packCache[((reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^fvf^(stage<<5)^(second?0x40u:0))&63u]:nullptr;
+    // Two-way set associative: same bounded 64 slots, fewer collisions.
+    // Exact byte comparison remains mandatory (dynamic meshes share addresses).
+    Impl::PackSlot* slot=nullptr;bool cached=false;
     const size_t sourceBytes=size_t(n)*streamStride;
-    const bool cached=slot&&slot->src==streamSource&&slot->key==cacheKey&&slot->original.size()==sourceBytes&&
-        std::memcmp(slot->original.data(),source,sourceBytes)==0;
+    if(useCache){
+        const auto hash=(reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^u32(n*2246822519u)^fvf^(stage<<5)^(second?0x40u:0);
+        auto& a=d.packCache[(hash&31u)*2];auto& b=d.packCache[(hash&31u)*2+1];
+        for(auto* candidate:{&a,&b}){
+            if(candidate->src==streamSource&&candidate->key==cacheKey&&candidate->original.size()==sourceBytes&&
+               std::memcmp(candidate->original.data(),source,sourceBytes)==0){slot=candidate;cached=true;break;}
+        }
+        if(!slot){
+            if(a.src==streamSource&&a.key==cacheKey)slot=&a;
+            else if(b.src==streamSource&&b.key==cacheKey)slot=&b;
+            else if(!a.src)slot=&a;else if(!b.src)slot=&b;
+            else slot=u32(d.cacheClock-a.lastUse)>=u32(d.cacheClock-b.lastUse)?&a:&b;
+        }
+        slot->lastUse=++d.cacheClock;
+    }
     auto& arrays=slot?slot->p:d.scratch;
     if(cached)++d.cacheHits;
     else {

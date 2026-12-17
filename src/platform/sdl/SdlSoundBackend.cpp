@@ -40,6 +40,7 @@ namespace {
 // SDL's Vita backend uses SceKernel mutexes; no libstdc++ pthread ABI dependency.
 class AudioMutex {
     SDL_Mutex* handle_ = nullptr;
+    std::atomic<unsigned> gameWaiters_{0};
 public:
     AudioMutex() : handle_(SDL_CreateMutex()) {
         if (!handle_) throw std::runtime_error(SDL_GetError());
@@ -47,7 +48,13 @@ public:
     ~AudioMutex() { SDL_DestroyMutex(handle_); }
     AudioMutex(const AudioMutex&) = delete;
     AudioMutex& operator=(const AudioMutex&) = delete;
-    void lock() noexcept { SDL_LockMutex(handle_); }
+    void lock() noexcept {
+        gameWaiters_.fetch_add(1,std::memory_order_acq_rel);
+        SDL_LockMutex(handle_);
+        gameWaiters_.fetch_sub(1,std::memory_order_acq_rel);
+    }
+    void mixerLock() noexcept { SDL_LockMutex(handle_); }
+    bool gameWaiting() const noexcept {return gameWaiters_.load(std::memory_order_acquire)!=0;}
     void unlock() noexcept { SDL_UnlockMutex(handle_); }
 };
 #else
@@ -218,11 +225,21 @@ struct SdlSoundBackend::Impl {
         f32* dst = d.feed.data();
         for (u32 done = 0; done < frames;) {
             const u32 n = std::min(kFramesPerChunk, frames - done);
+#ifdef FUT_VITA
+            // A waiting game thread can run between 32-sample mixer blocks.
+            // One bounded yield, never spin or skip PCM samples.
+            if(d.lock.gameWaiting())sceKernelDelayThread(50);
+#endif
             {
 #ifdef FUT_VITA
                 const u64 beforeLock = SDL_GetTicksNS();
 #endif
+#ifdef FUT_VITA
+                d.lock.mixerLock();
+                std::lock_guard<AudioMutex> g(d.lock,std::adopt_lock);
+#else
                 std::lock_guard g(d.lock);
+#endif
 #ifdef FUT_VITA
                 waiting += SDL_GetTicksNS() - beforeLock;
 #endif

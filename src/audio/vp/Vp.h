@@ -45,6 +45,14 @@ private:
     };
     std::map<u32, Range> ranges_;                // start -> range
     u32 next_ = 0x01000000;
+#ifdef FUT_VITA
+    // Only read under the backend's mixer lock. Map/Unmap invalidate the
+    // cached pointer before any caller can release its backing allocation.
+    mutable bool cached_=false;
+    mutable u32 cachedStart_=0;
+    mutable u64 cachedUntil_=0;
+    mutable Range cachedRange_{};
+#endif
 };
 
 // The voices' notifiers in system memory (NV_PAPU_FENADDR, 0xFE80115C = [0x00264334], H): 16 bytes each, four per voice
@@ -124,7 +132,13 @@ public:
 
 private:
     struct Run {
-        u32 generation = 0;                      // the front end's VOICE_ON count this state belongs to
+        u32 generation = 0;
+#ifdef FUT_VITA
+        s32 cachedPitch=0; u64 cachedStep=1ull<<32;
+        bool tapsValid=false; std::array<u32,16> tapWords{};
+        std::array<s16,32> tapL{},tapR{}; s32 itd=0;
+#endif
+                              // the front end's VOICE_ON count this state belongs to
         u64 pos = 0;                             // sample position, 32.32 fixed point
         bool ended = false;
         s32 hist[2][2] = {};                     // the last two fetched samples per channel (interpolation)

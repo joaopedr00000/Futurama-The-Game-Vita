@@ -134,7 +134,7 @@ Have fun!
 
 ## PS Vita — experimental native port
 
-**Current development build: 00.28 (December 16, 2026). Latest measured gameplay: 00.27.** The game boots and reaches active gameplay on real PS Vita hardware, but performance and visual fidelity are not yet ready for a stable release.
+**Current development build: 00.29 (December 16, 2026). Latest measured gameplay: 00.27.** The game boots and reaches active gameplay on real PS Vita hardware, but performance and visual fidelity are not yet ready for a stable release.
 
 The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex-A9, using VitaSDK, vitaGL/sceGxm and SDL3. There is no Xbox CPU emulator or virtual machine. The upstream desktop port's frame-perfect validation does **not** apply to the Vita backend.
 
@@ -180,8 +180,8 @@ The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex
 
 ### Diagnostics and automated testing
 
-- Game logs: `ux0:data/futurama/boot_0028.log` and `perf_0028.csv`.
-- Lab logs: `lab_boot_0028.log`, `lab_trace_0028.csv`, `lab_decisions_0028.log`, `lab_pickups_0028.log` and `perf_0028.csv` in the same directory.
+- Game logs: `ux0:data/futurama/boot_0029.log` and `perf_0029.csv`.
+- Lab logs: `lab_boot_0029.log`, `lab_trace_0029.csv`, `lab_decisions_0029.log`, `lab_pickups_0029.log` and `perf_0029.csv` in the same directory.
 - Old recognized diagnostic files are removed automatically at startup. Create an empty `keep_logs` file to retain older versions; copy current-session logs before restarting because same-version files are overwritten.
 - The separate lab VPK defaults to campaign mode without forced level skips. The optional `lab_survey` marker enables coverage-oriented testing. Neither mode certifies a completed campaign.
 - Report issues with the build version, gameplay location, FPS CSV, boot log and screenshots of visual defects.
@@ -198,3 +198,5 @@ The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex
 See [docs/VITA.md](docs/VITA.md) for the historical build-by-build changelog, architecture and technical limitations.
 
 Vita adaptation: [joaopedr00000](https://github.com/joaopedr00000). Original reconstructed game: [hiburn8/Futurama-The-Game-The-Recomp](https://github.com/hiburn8/Futurama-The-Game-The-Recomp) and its contributors. Thanks to [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), SDL3 and the Vita homebrew community. No ownership of the original game assets is claimed.
+
+00.29: exact audio pitch/HRIR and sample address caches, active mix-slot iteration, bounded mixer handoff, two-way exact mesh cache. Device benchmark pending.

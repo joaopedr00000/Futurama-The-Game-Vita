@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <string_view>
 
 namespace fut::ni {
@@ -241,6 +242,26 @@ void NiGeometry::PushEffects(NiDynamicEffectState* state) {   // orig: 0x00144CB
         effectState = nullptr;
         return;
     }
+#ifdef FUT_VITA
+    // Room effect propagation can include the character after reattachment.
+    // The original detaches the caster while updating the room specifically
+    // to exclude its own projector. Preserve that exclusion on later pushes.
+    auto ownShadow=[this](const auto& effect){
+        if(!effect.Get()||!effect->shadowCaster)return false;
+        for(const NiAVObject* p=this;p;p=p->parent)if(p==effect->shadowCaster)return true;
+        return false;
+    };
+    NiPointer<NiDynamicEffectState> filtered;
+    if(std::any_of(state->projectedShadows.begin(),state->projectedShadows.end(),ownShadow)){
+        filtered=new NiDynamicEffectState(*state);
+        auto& shadows=filtered->projectedShadows;
+        shadows.erase(std::remove_if(shadows.begin(),shadows.end(),ownShadow),shadows.end());
+        filtered->anyTextureEffect=!shadows.empty()||!filtered->projectedLights.empty()||filtered->environmentMap.Get()||filtered->fogMap.Get();
+        state=filtered.Get();
+        static unsigned reports=0;
+        if(reports++<12)std::fprintf(stderr,"[shadow][self projection excluded] geometry effect state\n");
+    }
+#endif
     NiDynamicEffectState* cache = g_effectCache.Get();
     if (state->Equals(cache)) {                       // (0x0014D380 of the cache: the same effects)
         if (effectState.Get() != cache) effectState = cache;

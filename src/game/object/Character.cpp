@@ -1,5 +1,8 @@
 // Characters; see Character.h.
 #include "game/object/Character.h"
+#ifdef FUT_VITA
+#include "platform/vita/CharacterShadow.h"
+#endif
 #include "game/object/Pickup.h"
 
 #include "core/CrtString.h"
@@ -316,6 +319,9 @@ Character::~Character() {                             // orig: 0x0003D810
         aim55C = nullptr;
     }
     if (shadowEffect) {                               // 0x0003D9A1
+        #ifdef FUT_VITA
+        shadowEffect->shadowCaster=nullptr;
+        #endif
         shadowEffect->DetachAllAffectedNodes();       // 0x00141A30
         if (ni::NiNode* p = shadowEffect->parent) p->DetachChild(shadowEffect.Get());   // vfA4 (released)
         shadowEffect = nullptr;
@@ -434,7 +440,11 @@ void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
             r->SetAccumulator(shadowAccumulator.get());   // 0x00153490(+0x5B4)
             const u32 outlineMode = ni::g_outlineMode;   // DAT_002D7B58: 0 for the Click (0x0003BBD3), restored after
             ni::g_outlineMode = 0;
-            ni::VisitForCulling(cam, node.Get());     // +0x15C = the node (0x00013D00); Click 0x00100CE0
+#ifdef FUT_VITA
+            {vita_shadow::Scope mask;ni::VisitForCulling(cam,node.Get());}
+#else
+            ni::VisitForCulling(cam, node.Get());
+#endif     // +0x15C = the node (0x00013D00); Click 0x00100CE0
             ni::g_outlineMode = outlineMode;
             r->DisplayFrame();                        // 0x000FEF50: vf40 (a rendered texture is not presented)
             r->SetAccumulator(saved);                 // 0x00153490
@@ -613,7 +623,11 @@ bool Character::Init() {                              // orig: 0x00038070
         }
     }
     if (def->IsType(2)) {                             // orig: 0x000382D2: the projected shadow
-        shadowEffect = new ni::NiTextureEffect;       // +0x5A0 = new(0x1A0) 0x00119F00 (an effect id)
+        shadowEffect = new ni::NiTextureEffect;
+#ifdef FUT_VITA
+        shadowEffect->shadowCaster=node.Get();
+#endif
+               // +0x5A0 = new(0x1A0) 0x00119F00 (an effect id)
         shadowTexture = ni::CreateRenderedTexture(128, 128, level.renderer);   // +0x5AC / +0x5A8 released first
         shadowEffect->sourceTextureObj = shadowTexture.Get();   // 0x00013D00 (+0x15C)
         shadowEffect->textureFiltering = 1;           // +0x160

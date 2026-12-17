@@ -537,6 +537,10 @@ public:
     u32 textureFiltering = 0, textureClamping = 3, textureType = 0, coordGenType = 0;   // orig: +0x160..+0x16C
     u32 sourceTexture = kNullLink;
     NiPointer<NiObject> sourceTextureObj;            // orig: +0x15C (the file's link, or the game's set-up)
+    #ifdef FUT_VITA
+    // Runtime only: projected character shadow must not affect its caster.
+    const NiAVObject* shadowCaster=nullptr;
+    #endif
     bool clippingPlaneEnabled = false;               // orig: +0x170
     NiPlane clippingPlane;                           // orig: +0x174
     NiPlane worldClippingPlane{{1, 0, 0}, 0};        // orig: +0x184

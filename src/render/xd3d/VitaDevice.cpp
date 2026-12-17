@@ -5,6 +5,7 @@
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/PackWorker.h"
 #include "platform/vita/BenchmarkConfig.h"
+#include "platform/vita/CharacterShadow.h"
 #include "platform/vita/CpuKernels.h"
 #include "platform/vita/RenderEpoch.h"
 #include <psp2/io/stat.h>
@@ -307,6 +308,7 @@ struct D3D11Device::Impl {
         if(state.valid && state.key==key){++combinerHits;return;}
         Combiner(ts,factor);state.key=key;state.valid=true;++combinerMisses;
     }
+    unsigned shadowMaskDraws=0;
     bool ready=false;
     Resource* screen=nullptr;
     // Offscreen targets keep their own dimensions. Mapping edges independently
@@ -545,6 +547,44 @@ void D3D11Device::SetRenderTarget(Resource* color,Resource* depth){
     if(impl_->ready&&prior&&prior!=next&&prior->rendered&&prior->width==128&&prior->height==128){
         static const bool asyncShadow=vita_bench::HasFile("ux0:data/futurama/shadow_async");
         if(!asyncShadow){VD_SCOPE(GpuDrainWait);glFinish();}
+        // Capture two real caster masks, once after startup and once later.
+        // Never read back every frame. BMP can be viewed on PC without tools.
+        static unsigned captures=0,lastCapture=0;
+        if(impl_->shadowMaskDraws&&captures<2&&vita_diag::frame>=120&&(!captures||vita_diag::frame-lastCapture>=180)){
+            auto it=impl_->tex.find(prior);
+            if(it!=impl_->tex.end()&&it->second.fbo){
+                static std::array<u8,128*128*4> pixels{};
+                glBindFramebuffer(GL_READ_FRAMEBUFFER,it->second.fbo);
+                const GLenum priorError=glGetError();
+                glReadPixels(0,0,128,128,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+                const GLenum error=glGetError();
+                unsigned dark=0,borderDark=0,gray=0;
+                for(unsigned y=0;y<128;++y)for(unsigned x=0;x<128;++x){
+                    const auto* p=&pixels[(y*128+x)*4];
+                    const bool d=p[0]<245||p[1]<245||p[2]<245;
+                    dark+=d;gray+=p[0]==p[1]&&p[1]==p[2];
+                    if(x==0||x==127||y==0||y==127)borderDark+=d;
+                }
+                char name[96];std::snprintf(name,sizeof name,"ux0:data/futurama/shadow_mask_0039_%u.bmp",captures);
+                bool saved=false;
+                if(error==GL_NO_ERROR){
+                    if(FILE* out=std::fopen(name,"wb")){
+                        // 128x128, 24-bit, bottom-up; rows already 4-byte aligned.
+                        const u8 header[54]={0x42,0x4d,0x36,0xc0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,128,0,0,0,128,0,0,0,1,0,24,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+                        saved=std::fwrite(header,1,sizeof header,out)==sizeof header;
+                        std::array<u8,128*3> row{};
+                        for(unsigned y=0;y<128;++y){
+                            for(unsigned x=0;x<128;++x){auto* p=&pixels[(y*128+x)*4];row[x*3]=p[2];row[x*3+1]=p[1];row[x*3+2]=p[0];}
+                            saved=std::fwrite(row.data(),1,row.size(),out)==row.size()&&saved;
+                        }
+                        saved=std::fclose(out)==0&&saved;
+                    }
+                }
+                std::fprintf(stderr,"[shadow][mask capture] frame=%u draws=%u dark=%u/16384 border_dark=%u gray=%u prior_gl=0x%X read_gl=0x%X saved=%d path=%s\n",vita_diag::frame,impl_->shadowMaskDraws,dark,borderDark,gray,unsigned(priorError),unsigned(error),int(saved),name);
+                ++captures;lastCapture=vita_diag::frame;
+            }
+        }
+        impl_->shadowMaskDraws=0;
         impl_->ResetClient();impl_->InvalidateState();
         static unsigned reports=0;
         if(reports++<12)std::fprintf(stderr,"[shadow][target] completed 128x128 sync=%d\n",int(!asyncShadow));
@@ -621,7 +661,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536){reject("vertex_index_out_of_range");return;}
     const u32 n=u32(hi-lo+1);
     if (!viewport.Width || !viewport.Height) return;
-    const bool lighting=!rhw && renderState[RS_LIGHTING] && materialSet;
+    const bool shadowMask=vita_shadow::silhouette&&!rhw;
+    const bool lighting=!shadowMask&&!rhw && renderState[RS_LIGHTING] && materialSet;
     const bool lit=lighting && hasN && !activeLights.empty();
     const bool cv=hasD && renderState[RS_COLORVERTEX];
     const bool vertexEmission=cv && renderState[RS_EMISSIVEMATERIALSOURCE]==1;
@@ -663,7 +704,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
     std::array<u32,16> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
     const bool fourWay=vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::Cache4Way;
-    const bool useCache=d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=(fourWay?8u:24u)&&!renderState[RS_STENCILENABLE];
+    const bool useCache=!shadowMask&&d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=(fourWay?8u:24u)&&!renderState[RS_STENCILENABLE];
     if(!useCache)++vita_diag::meshReasons[!d.cacheEnabled?7:!simple?4:renderState[RS_STENCILENABLE]?8:n<(fourWay?8u:24u)?5:6];
     if(pixelShader)++vita_diag::nonzeroPixelShader;
     // Separate small, medium and large meshes so small draws cannot evict large ones.
@@ -795,6 +836,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     if(slot){slot->original.assign(source,source+sourceBytes);slot->src=streamSource;slot->key=cacheKey;}
     }
+    if(shadowMask)for(auto& c:arrays.colors)c={0.8f,0.8f,0.8f,0.75f};
     GLenum mode=GL_TRIANGLES;
     switch(primitive){case PT_POINTLIST:mode=GL_POINTS;break;case PT_LINELIST:mode=GL_LINES;break;
         case PT_LINESTRIP:mode=GL_LINE_STRIP;break;case PT_LINELOOP:mode=GL_LINE_LOOP;break;
@@ -829,7 +871,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
         return d.GetTexture(texture);
     };
-    GLuint tex=uv0 && textureState[0][TSS_COLOROP]!=1 ? sampleTexture(textures[0]) : 0;
+    GLuint tex=!shadowMask&&uv0 && textureState[0][TSS_COLOROP]!=1 ? sampleTexture(textures[0]) : 0;
     GLuint tex1=tex && second ? sampleTexture(textures[1]) : 0;
     // Texture creation binds unit 0; restore actual binding before applying
     // cached state. A target allocation can also disturb framebuffer state.
@@ -981,12 +1023,22 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glActiveTexture(GL_TEXTURE0);
         glClientActiveTexture(GL_TEXTURE0);
     }
+    if(shadowMask){
+        // The mask is geometry coverage, not the character's shaded material.
+        // Do not inherit alpha, stencil, depth bias, fog or color masks.
+        glDisable(GL_LIGHTING);glDisable(GL_FOG);glDisable(GL_BLEND);
+        glDisable(GL_ALPHA_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_POLYGON_OFFSET_FILL);
+        glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        ++d.shadowMaskDraws;
+    }
     { VD_SCOPE(Submit);
     if(!d.indices.empty()) glDrawRangeElements(mode,0,n-1,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
     else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,retainedIndices);
     else glDrawArrays(mode,0,count);
     }
-    if(!d.stateCache&&!d.batch)d.ResetClient();
+    if(shadowMask){d.ResetClient();d.InvalidateState();}
+    else if(!d.stateCache&&!d.batch)d.ResetClient();
     if(!constantCache){d.projectionValid=d.modelValid=d.viewportValid=d.depthValid=d.fogValid=false;d.lightingState=-1;}
     if(vita_diag::drawAudit){
         VD_SCOPE(DrawAudit);

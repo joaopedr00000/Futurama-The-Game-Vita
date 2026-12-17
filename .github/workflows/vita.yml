@@ -1,7 +1,7 @@
-name: Native PS Vita experimental build
+name: Isolated vitaGL speedhack A-B
 on:
   push:
-    branches: [main, vita-native]
+    branches: [vita-speedhacks]
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +22,10 @@ jobs:
           ./vita-audio-cache
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [stock, draw, indices]
     env:
       VITASDK: /home/runner/vitasdk
       VITASDK_CHANNEL: '2026.08'
@@ -32,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/vitasdk
-          key: vitasdk-ubuntu-x64-2026.08-vdpm-0.1.6-native-v1
+          key: vitasdk-ubuntu-x64-2026.08-speedhack-isolated-${{ matrix.profile }}-v1
       - name: Install VitaSDK directly (no Docker Hub)
         shell: bash
         run: |
@@ -55,6 +59,27 @@ jobs:
           vdpm list
           test -f "$VITASDK/arm-vita-eabi/lib/libvitaGL.a"
           test -f "$VITASDK/arm-vita-eabi/lib/libSDL3.a"
+      - name: Build pinned vitaGL in isolated runner
+        shell: bash
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/Rinnegatamante/vitaGL.git "$RUNNER_TEMP/vitagl"
+          cd "$RUNNER_TEMP/vitagl"
+          git checkout --detach a226645aa83088ec6824b3e2c695c9bdf5b51217
+          git submodule update --init --recursive
+          case "$PROFILE" in
+            stock) flags=() ;;
+            draw) flags=(DRAW_SPEEDHACK=1) ;;
+            indices) flags=(INDICES_SPEEDHACK=1) ;;
+            *) exit 1 ;;
+          esac
+          make -j4 NO_DEBUG=1 "${flags[@]}"
+          test -s libvitaGL.a
+          cp libvitaGL.a "$VITASDK/arm-vita-eabi/lib/libvitaGL.a"
+          cp source/vitaGL.h "$VITASDK/arm-vita-eabi/include/vitaGL.h"
+          printf '%s\n' "$PROFILE" "$(git rev-parse HEAD)" "${flags[@]}" > "$RUNNER_TEMP/vitagl-profile.txt"
       - name: Configure ARM Cortex-A9
         run: cmake -S . -B build-vita -DFUT_VITA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake
       - name: Compile game and package
@@ -74,7 +99,7 @@ jobs:
       - name: Upload debug symbols
         uses: actions/upload-artifact@v4
         with:
-          name: debug-symbols
+          name: debug-symbols-${{ matrix.profile }}
           path: |
             build-vita/fut_vita
             build-vita/fut_vita.map
@@ -83,36 +108,41 @@ jobs:
       - name: Upload experimental game package
         uses: actions/upload-artifact@v4
         with:
-          name: Futurama-Vita-experimental
+          name: Futurama-Vita-experimental-${{ matrix.profile }}
           path: build-vita/Futurama-Vita-experimental.vpk
           if-no-files-found: error
       - name: Upload offline AI lab package
         uses: actions/upload-artifact@v4
         with:
-          name: Futurama-Vita-lab
+          name: Futurama-Vita-lab-${{ matrix.profile }}
           path: build-vita/Futurama-Vita-lab.vpk
           if-no-files-found: error
       - name: Upload compile log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compile-log
+          name: compile-log-${{ matrix.profile }}
           path: |
             build-vita/compile.log
             build-vita/elf-segments.txt
+            ${{ runner.temp }}/vitagl-profile.txt
           if-no-files-found: ignore
   verify-packages:
     needs: build
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [stock, draw, indices]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Futurama-Vita-experimental
+          name: Futurama-Vita-experimental-${{ matrix.profile }}
           path: packages/normal
       - uses: actions/download-artifact@v4
         with:
-          name: Futurama-Vita-lab
+          name: Futurama-Vita-lab-${{ matrix.profile }}
           path: packages/lab
       - name: Verify VPK archive integrity and isolated title IDs
         run: python3 tools/verify_vita_packages.py packages/normal/Futurama-Vita-experimental.vpk packages/lab/Futurama-Vita-lab.vpk

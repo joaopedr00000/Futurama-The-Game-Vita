@@ -475,15 +475,7 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     impl_->stateCache=sceIoGetstat("ux0:data/futurama/experimental_gl_state",&flag)>=0 && sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
     impl_->useVbo=sceIoGetstat("ux0:data/futurama/experimental_vbo",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
     impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/experimental_index_cache",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
-    if(vita_bench::config.enabled){
-        const auto variant=vita_bench::config.variant;
-        impl_->useVbo=variant==vita_bench::Variant::Vbo;
-        impl_->useIndexCache=variant==vita_bench::Variant::Index;
-        impl_->stateCache=variant==vita_bench::Variant::State;
-        // Keep the same nonexperimental batch/matrix paths across variants.
-        impl_->matrixCache=true;impl_->batchAllowed=true;impl_->fullPerf=true;impl_->cacheEnabled=true;
-        vglWaitVblankStart(GL_FALSE);
-    }
+    if(vita_bench::config.enabled)ApplyBenchmarkProfile();
     std::fprintf(stderr,"[perf][compat] state_cache=%d retained_vbo=%d index_cache=%d\n",int(impl_->stateCache),int(impl_->useVbo),int(impl_->useIndexCache));
     std::fprintf(stderr,"[perf][matrix_cache] conservative=%d client_cache=%d\n",int(impl_->matrixCache),int(impl_->stateCache));
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
@@ -492,6 +484,19 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
         w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
+}
+void D3D11Device::ApplyBenchmarkProfile(){
+    auto& d=*impl_;
+    // Drain GPU work before deleting retained buffers and invalidating bindings.
+    glFinish();d.ResetClient();d.InvalidateState();
+    for(auto& slot:d.packCache){d.DropVbo(slot);slot.src=nullptr;slot.original.clear();}
+    for(auto& slot:d.indexCache){slot.address=nullptr;slot.source.clear();slot.rebased.clear();}
+    const auto v=vita_bench::config.variant;
+    d.useVbo=v==vita_bench::Variant::Vbo;d.useIndexCache=v==vita_bench::Variant::Index;d.stateCache=v==vita_bench::Variant::State;
+    d.matrixCache=true;d.batchAllowed=true;d.fullPerf=true;d.cacheEnabled=true;
+    vglWaitVblankStart(GL_FALSE);
+    std::fprintf(stderr,"[CPU-bound][GPU-bound][benchmark profile; bottleneck unknown] retained_vbo=%d index_cache=%d state_cache=%d pack_threshold=%u\n",
+        int(d.useVbo),int(d.useIndexCache),int(d.stateCache),v==vita_bench::Variant::Pack256?256u:512u);
 }
 D3D11Device::CpuRenderCounters D3D11Device::GetCpuRenderCounters() const {
     return {impl_->stateHits,impl_->stateWrites,impl_->matrixHits,impl_->matrixWrites,impl_->cacheHits,impl_->cacheMisses};

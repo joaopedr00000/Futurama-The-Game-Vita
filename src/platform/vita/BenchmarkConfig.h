@@ -10,6 +10,15 @@ inline bool Parse(const char* s,Variant& v){for(auto x:{Variant::Baseline,Varian
 inline bool LevelSyntax(const char* p){return std::strlen(p)==8&&!std::strncmp(p,"Level",5)&&p[5]>='1'&&p[5]<='5'&&p[6]=='-'&&p[7]>='1'&&p[7]<='7';}
 struct Config {bool enabled=false;char level[16]="Level1-3";Variant variant=Variant::Baseline;char mode[16]="idle";};
 inline Config config;
+inline constexpr const char* scenes[]={"Level1-3","Level3-5","Level5-2"};
+inline constexpr Variant variants[]={Variant::Baseline,Variant::Vbo,Variant::Index,Variant::State,Variant::Pack256};
+inline constexpr unsigned suiteSize=15;
+inline bool Select(unsigned index){
+    if(index>=suiteSize)return false;
+    config.enabled=true;std::strcpy(config.level,scenes[index/5]);config.variant=variants[index%5];
+    std::strcpy(config.mode,"scripted");return true;
+}
+inline bool HasFile(const char* path){auto* f=std::fopen(path,"rb");if(!f)return false;std::fclose(f);return true;}
 inline bool ReadConfig(){
     auto* f=std::fopen("ux0:data/futurama/benchmark.txt","r");if(!f)return false;
     char level[16]{},variant[32]{},mode[16]="idle";

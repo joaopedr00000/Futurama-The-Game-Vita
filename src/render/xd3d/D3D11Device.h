@@ -51,6 +51,7 @@ public:
     u32 draws() const { return draws_; }
 #ifdef FUT_VITA
     void LogResources() const;
+    void ApplyBenchmarkProfile();
     struct CpuRenderCounters { u32 stateHits,stateWrites,matrixHits,matrixWrites,meshHits,meshMisses; };
     CpuRenderCounters GetCpuRenderCounters() const;
 #endif

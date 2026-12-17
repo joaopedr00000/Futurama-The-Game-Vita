@@ -6,6 +6,8 @@ int main(){
     assert(t==1001000);
     assert(d.Advance(t,t+50000)==t+50000);
     assert(d.Advance(t+50000,t+50100)==t+83333);
+    for(unsigned i=0;i<suiteSize;++i){assert(Select(i));assert(!std::strcmp(config.level,scenes[i/5]));assert(config.variant==variants[i%5]);}
+    assert(!Select(suiteSize));
     Variant v;assert(Parse("pack256",v)&&v==Variant::Pack256);
     assert(!Parse("bad",v)&&LevelSyntax("Level3-5")&&!LevelSyntax("../x"));
 }

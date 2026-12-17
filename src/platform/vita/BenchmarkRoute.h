@@ -12,10 +12,16 @@ class Route {
     unsigned ticks_=0;
     char routePath[128]{};
 public:
-    Route(){
+    Route(){Reset();}
+    void Reset(){
+        samples.clear();result={};valid_=true;finished_=false;ticks_=0;
         if(!config.enabled)return;
         std::snprintf(routePath,sizeof routePath,"ux0:data/futurama/route_%s.bin",config.level);
         samples.reserve(length);
+        if(!std::strcmp(config.mode,"scripted")){
+            // Prefer a user-recorded route, if it passes the existing format checks.
+            if(HasFile(routePath))std::strcpy(config.mode,"replay");
+        }
         if(!std::strcmp(config.mode,"replay")){
             auto* f=std::fopen(routePath,"rb");if(!f){valid_=false;return;}
             unsigned magic=0,n=0;
@@ -36,6 +42,14 @@ public:
             const unsigned i=ticks_-warmup;
             if(!std::strcmp(config.mode,"record")){result=physical;samples.push_back(result);}
             else if(!std::strcmp(config.mode,"replay")&&i<samples.size())result=samples[i];
+            else if(!std::strcmp(config.mode,"scripted")){
+                // Fixed tick-indexed local camera/movement probe, not AI navigation.
+                // No attack, interaction or menu buttons, no teleportation.
+                if(i>=120&&i<240)result.thumbLX=12000;
+                else if(i>=300&&i<420)result.thumbLX=-12000;
+                else if(i>=480&&i<600)result.thumbLY=12000;
+                else if(i>=660&&i<780)result.thumbLY=-12000;
+            }
         }
         if(++ticks_>=warmup+length)finished_=true;
         return &result;

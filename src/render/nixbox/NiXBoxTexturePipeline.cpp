@@ -2,6 +2,10 @@
 // read-only Ghidra copy; the integer logic only), the generators' x87 orders the disassembly's
 // (renderer_lighting_port.md 4.5).
 #include "render/nixbox/NiXBoxTexturePipeline.h"
+#ifdef FUT_VITA
+#include "platform/vita/BenchmarkConfig.h"
+#include "platform/vita/Diagnostics.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -430,6 +434,12 @@ bool NiXBoxTexturePipeline::EffectStage(ni::NiTextureEffect& e, Stage& st) {   /
     if (!e.switchOn || !e.sourceTextureObj) return false;
     // (the texture manager's vf10 type 0xE: a cube map: not used by this effect kind; L)
     st.tci = 1;
+#ifdef FUT_VITA
+    st.ttf=0;st.matrix={};
+    if(e.coordGenType!=0&&e.coordGenType!=2){
+        vita_diag::Error("texture_effect","projector","unsupported_coordinate_generator",int(e.coordGenType));return false;
+    }
+#endif
     st.texture = e.sourceTextureObj.Get();
     st.bumpOn = false;
     switch (e.coordGenType) {                         // +0x774 [+0x16C](worldProjection, its translate, stage)
@@ -491,6 +501,9 @@ void NiXBoxTexturePipeline::GenShadowClipper(const ni::NiTextureEffect& e) {   /
     const ni::NiPoint3 &R = right_, &U = up_, &D = dir_, &L = loc_;
     const f32 fnx = F(nx), fny = F(ny), fnz = F(nz);  // (FCHS on the loaded floats: exact)
     (void)fnx, (void)fny, (void)fnz;
+    #ifdef FUT_VITA
+    st.matrix={}; // clipper v=0, no inherited projector matrix components
+    #endif
     auto& m = st.matrix.m;                            // column 0 only (TTF 2: v = 0)
     m[0][0] = F((double(R.z) * nz + double(R.y) * ny) + nx * R.x);
     m[1][0] = F((double(U.z) * nz + double(U.y) * ny) + double(U.x) * nx);
@@ -765,6 +778,39 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
         // the projected shadows, only without blending (bit 0) and alpha test (bit 9) of the property state's alpha
         const auto* alpha = static_cast<const ni::NiAlphaProperty*>(props.slot[ni::NiPropertyState::kAlpha].Get());
         const u32 af = alpha ? alpha->flags : 0;
+#ifdef FUT_VITA
+        // Xbox can combine four stages. This backend submits two. A clipped
+        // projector needs BOTH its shadow texture and its additive clip mask;
+        // never append an extra projector to that pair or silently drop it.
+        static const bool disableProjectedShadows=vita_bench::HasFile("ux0:data/futurama/no_projected_shadows");
+        static unsigned shadowReports=0;
+        const bool haveShadows=shadowCount_||clippedShadowCount_;
+        if(haveShadows&&shadowReports<12){
+            ++shadowReports;
+            std::fprintf(stderr,"[shadow][CPU/GPU bottleneck unknown] frame=%u clipped=%u plain=%u enabled=%d alpha_flags=0x%X mode=dedicated_2_sampler\n",
+                vita_diag::frame,clippedShadowCount_,shadowCount_,int(!disableProjectedShadows),af);
+        }
+        if(haveShadows&&!disableProjectedShadows&&!(af&0x201)){
+            flag4=false;
+            for(u32 k=0;k<clippedShadowCount_;++k){
+                NewPass();
+                auto& shadow=clippedShadows_[k];auto& clip=shadowClippers_[k];
+                shadow.type=2;clip.type=0;
+                Pass* p=PassWithRoom(2,2);
+                if(p&&AddStages(*p,&shadow,&clip,true)==3){
+                    SetPassAlpha(*p);SetOps(&shadow,false);SetOps(&clip,false);
+                }else vita_diag::Error("shadow","clipped","pair_not_allocated");
+            }
+            for(u32 k=shadowCount_;k>0;--k){
+                NewPass();
+                auto& shadow=shadows_[k-1];shadow.type=2;
+                if(AddToPass(&shadow,1,1))SetOps(&shadow,false);
+                else vita_diag::Error("shadow","plain","pass_not_allocated");
+            }
+            // Keep subsequent effects out of the final shadow pass.
+            if(envOn_||glow||fogOn_)NewPass();
+        }
+#else
         u32 unclipped = shadowCount_;
         if ((unclipped != 0 || clippedShadowCount_ != 0) && !((af >> 9) & 1) && !(af & 1)) {
             const u32 room = 4;                       // max(DAT_002D8674, DAT_002D8670)
@@ -804,6 +850,7 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
                 SetOps(&u, false);
             }
         }
+#endif
         if (envOn_) {                                 // the environment map (with the gloss map)
             const auto* bumpMap = map(5);
             Stage* bump = nullptr;

@@ -158,7 +158,7 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
 
 }
 struct D3D11Device::Impl {
-    struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; GLenum wrapS=0,wrapT=0; };
+    struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; GLenum wrapS=0,wrapT=0,minFilter=0,magFilter=0; };
     std::unordered_map<Resource*,Tex> tex;
     // vitaGL copies count*stride separately for every client attribute.
     // Tight arrays avoid redundant copies and overreading the final vertex.
@@ -330,13 +330,23 @@ struct D3D11Device::Impl {
         if(entry.wrapS!=s){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s);entry.wrapS=s;}
         if(entry.wrapT!=t){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,t);entry.wrapT=t;}
     }
+    void ProjectorFilter(Resource* r,const u32* ts,bool projected){
+        auto it=tex.find(r);if(it==tex.end())return;
+        auto& entry=it->second;
+        // Base textures retain the existing linear policy. Projectors and
+        // the 2x1 clipping mask honor Xbox point/linear, no mip chain.
+        const GLenum min=projected&&ts[TSS_MINFILTER]==1?GL_NEAREST:GL_LINEAR;
+        const GLenum mag=projected&&ts[TSS_MAGFILTER]==1?GL_NEAREST:GL_LINEAR;
+        if(entry.minFilter!=min){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,min);entry.minFilter=min;}
+        if(entry.magFilter!=mag){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,mag);entry.magFilter=mag;}
+    }
     GLuint GetTexture(Resource* r) {
         if(!r || !r->refs) return 0;
         if(r->rendered) {boundFbo=~GLuint(0);return Target(r).id;}
         auto& t=tex[r];
         if(t.id&&t.rev==r->revision) {++vita_diag::hits;return t.id;}
         boundFbo=~GLuint(0);
-        t.wrapS=t.wrapT=0;
+        t.wrapS=t.wrapT=t.minFilter=t.magFilter=0;
         boundTex[0]=~GLuint(0);
         VD_SCOPE(Texture);
         auto fail=[&](const char* why){vita_diag::Error("texture",r->id.c_str(),why);return GLuint(0);};
@@ -796,6 +806,9 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     glClientActiveTexture(GL_TEXTURE0);
     GLuint tex=uv0 && textureState[0][TSS_COLOROP]!=1 ? d.GetTexture(textures[0]) : 0;
     GLuint tex1=tex && second ? d.GetTexture(textures[1]) : 0;
+    // Texture creation binds unit 0; restore actual binding before applying
+    // cached state. A target allocation can also disturb framebuffer state.
+    if(second){d.boundTex[0]=~GLuint(0);}
     auto* target=d.Bind(renderTarget);if(!target)return;
     const auto vp=d.Rect(target,{s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),
                                   s32(viewport.Y+viewport.Height)});
@@ -919,6 +932,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }else ++d.stateHits;
     glActiveTexture(GL_TEXTURE0);d.TextureState(0,tex);
     if(tex&&uv0){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
+        d.ProjectorFilter(textures[0],textureState[0],project0||normalMap);
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
     const void* vertexPtr=ptr(0,rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data()));
     const void* colorPtr=ptr(1,arrays.colors.data());
@@ -935,6 +949,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         d.Client(4,GL_TEXTURE_COORD_ARRAY,tex1!=0);
         if(tex1){
         d.Wrap(textures[1],Address(ts1[TSS_ADDRESSU]),Address(ts1[TSS_ADDRESSV]));
+        d.ProjectorFilter(textures[1],ts1,project1);
         d.SetCombiner(1,ts1,rs[RS_TEXTUREFACTOR]);
         if(d.Pointer(4,uv1Ptr,2))glTexCoordPointer(2,GL_FLOAT,0,uv1Ptr);
         }

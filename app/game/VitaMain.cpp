@@ -248,10 +248,10 @@ int main() try {
     sceIoMkdir("ux0:data/futurama/saves",0777);
     SceIoStat labFlag{};
     const bool labMode=sceIoGetstat("app0:lab.enable",&labFlag)>=0;
-    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0036.log":"ux0:data/futurama/boot_0036.log","w",stderr)!=nullptr;
+    const bool logReady=std::freopen(labMode?"ux0:data/futurama/lab_boot_0037.log":"ux0:data/futurama/boot_0037.log","w",stderr)!=nullptr;
     if (logReady) {
         std::setvbuf(stderr,nullptr,_IONBF,0);
-        std::fprintf(stderr,"Futurama native ARM 00.36; target 30 FPS; newlib heap 224 MiB\n");
+        std::fprintf(stderr,"Futurama native ARM 00.37; target 30 FPS; newlib heap 224 MiB\n");
         CleanOldDiagnostics();
     }
     vita_lab::KeepAwake awake(labMode);
@@ -357,10 +357,10 @@ int main() try {
     u64 report=NowUs(), worst=0,sum=0,audioWorst=0,lastStart=0;
     unsigned frames=0,misses=0,misses33=0,steps=0;
     unsigned gameplayFrames=0;
-    FILE* perf=std::fopen("ux0:data/futurama/perf_0036.csv","w");
+    FILE* perf=std::fopen("ux0:data/futurama/perf_0037.csv","w");
     if(perf){std::fprintf(perf,"build,lab,render_w,render_h,fps,mean_ms,max_ms,over40ms,frames,sim_steps,draws_per_frame,over33ms,update_ms,services_ms,render_ms,present_ms,skin_ms,pilot_ms,sampled_frames,draw_sample_ms,pack_sample_ms,submit_sample_ms,gameplay_frames,state_hits,state_writes,matrix_hits,matrix_writes,mesh_hits,mesh_misses,input_service_ms,audio_service_ms,save_service_ms,stream_ms,sound_requests_ms,audio_voices_ms,audio_spatial_ms,audio_publish_ms,audio_work_ms,audio_status_ms,pool_draw_jobs,pool_draw_worker_items,pool_geometry_jobs,pool_geometry_worker_items,pool_skin_jobs,pool_skin_worker_items,pool_audio_jobs,pool_audio_worker_items,pool_wait_ms,audio_work_wait_ms,audio_work_held_ms\n");std::fflush(perf);}
     FILE* benchmark=nullptr;
-    FILE* summary=autoSuite?std::fopen("ux0:data/futurama/benchmark_0036_summary.csv","w"):nullptr;
+    FILE* summary=autoSuite?std::fopen("ux0:data/futurama/benchmark_0037_summary.csv","w"):nullptr;
     if(autoSuite&&!summary)return Fail("benchmark summary open failed");
     if(summary){std::fprintf(summary,"run,level,variant,mode,status,frames,ticks,fps,render_ms,update_ms,draws_per_frame,over33_work,over33_interval,stage,x,y,z\n");std::fflush(summary);}
     BenchThreadClocks threadClocks;
@@ -368,7 +368,7 @@ int main() try {
         threadClocks.Reset();
         if(benchmark){std::fclose(benchmark);benchmark=nullptr;}
         if(!vita_bench::config.enabled)return true;
-        char path[192];std::snprintf(path,sizeof path,"ux0:data/futurama/benchmark_0036_%s_%s_%s.csv",vita_bench::config.level,vita_bench::Name(vita_bench::config.variant),vita_bench::config.mode);
+        char path[192];std::snprintf(path,sizeof path,"ux0:data/futurama/benchmark_0037_%s_%s_%s.csv",vita_bench::config.level,vita_bench::Name(vita_bench::config.variant),vita_bench::config.mode);
         benchmark=std::fopen(path,"w");if(!benchmark)return false;
         std::setvbuf(benchmark,nullptr,_IOFBF,32*1024);
         std::fprintf(benchmark,"level,variant,mode,frame,tick_start,tick_end,stage,start_us,interval_us,work_us,wait_us,render_ms,update_ms,draws,pack_sample_ms,submit_sample_ms,sampled,rigid_draws,character_draws,effect_draws,ui_draws,unknown_draws,repeated_material_fingerprints,material_overflow,file_ms,disc_ms,object_create_ms,object_link_ms,texture_decode_ms,texture_total_ms,io_bytes,uploads,audit_sampled,character_later_pass,rigid_later_pass,character_adjacent_candidate,rigid_adjacent_candidate,cull_visited,cull_rejected,ui_pipeline_creates,update_anim_ms,update_ai_ms,update_stages_ms,update_char0_ms,update_objects_ms,update_physics_ms,update_dialogue_ms,update_char1_ms,update_camera_hud_ms,update_script_ms,stage_streaming_ms,render_objects_ms,cull_scene_ms,pipeline_build_sample_ms,pipeline_pass_sample_ms,geometry_buffers_sample_ms,audit_sample_ms,gpu_drain_wait_ms,swap_wait_ms,gpu_drain_calls,swap_calls,cpu_mhz,gpu_mhz,thread_interval_us,thread_valid_mask,main_run_clocks,main_affinity,main_last_cpu,worker0_run_clocks,worker0_affinity,worker0_last_cpu,worker1_run_clocks,worker1_affinity,worker1_last_cpu,audio_run_clocks,audio_affinity,audio_last_cpu,mesh_hit,mesh_cold,mesh_conflict,mesh_changed,mesh_bypass_special,mesh_bypass_small,mesh_bypass_large,mesh_bypass_disabled,mesh_bypass_stencil,state_enable_writes,state_pointer_writes,state_texture_writes,state_viewport_depth_writes,state_light_fog_writes,merged_meshes,merged_batches,merge_fallbacks,sorted_objects,nonzero_pixel_shader\n");
@@ -496,7 +496,7 @@ int main() try {
             if(perf){
                 const auto per=[&](vita_diag::Phase p){return double(vita_diag::stats[p].total)/frames/1000.;};
                 const auto sample=[&](vita_diag::Phase p){return vita_diag::sampledFrames?double(vita_diag::stats[p].total)/vita_diag::sampledFrames/1000.:0.;};
-                std::fprintf(perf,"00.36,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));
+                std::fprintf(perf,"00.37,%d,%u,%u,%.3f,%.3f,%.3f,%u,%u,%u,%.2f,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",int(labMode),renderW,renderH,fps,double(sum)/frames/1000.,double(worst)/1000.,misses,frames,steps,double(device.draws()-lastDraws)/frames,misses33,per(vita_diag::Update),per(vita_diag::Services),per(vita_diag::Render),per(vita_diag::Present),per(vita_diag::Skin),per(vita_diag::Pilot),vita_diag::sampledFrames,sample(vita_diag::Draw),sample(vita_diag::Pack),sample(vita_diag::Submit),gameplayFrames,counters.stateHits-lastCounters.stateHits,counters.stateWrites-lastCounters.stateWrites,counters.matrixHits-lastCounters.matrixHits,counters.matrixWrites-lastCounters.matrixWrites,counters.meshHits-lastCounters.meshHits,counters.meshMisses-lastCounters.meshMisses,per(vita_diag::InputService),per(vita_diag::AudioService),per(vita_diag::SaveService),per(vita_diag::Stream),per(vita_diag::SoundRequests),per(vita_diag::AudioVoices),per(vita_diag::AudioSpatial),per(vita_diag::AudioPublish),per(vita_diag::AudioWork),per(vita_diag::AudioStatus));
                 {static std::array<vita_cpu::WorkStats,4> lastPool{};
                  const auto& ps=vita_cpu::EnginePool().stats;unsigned long long wait=0;
                  for(unsigned i=0;i<ps.size();++i){

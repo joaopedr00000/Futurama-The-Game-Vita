@@ -88,6 +88,9 @@ public:
     f32 idleTime = 0;                                 // orig: DAT_002DAC68
     bool skipStartReleased = false;                   // orig: DAT_002DAE29
     bool pauseStartReleased = false;                  // orig: DAT_002DAE28
+#ifdef FUT_VITA
+    bool CanContinueAfterDeath() const { return continueAfterDeath_ && level_ && level_->session; }
+#endif
 
 protected:
     bool OnEnter() override;
@@ -95,6 +98,9 @@ protected:
 
 private:
     void DeleteLevel();
+#ifdef FUT_VITA
+    bool continueAfterDeath_ = false;
+#endif
     std::unique_ptr<LoadedLevel> level_;              // orig: g_level DAT_002DAC64 (the Session) and its data
     LevelLoadOptions::Host host_;                     // (the App's services the levels run on)
 };

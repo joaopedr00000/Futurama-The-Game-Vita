@@ -18,6 +18,7 @@
 #include "engine/ni/NiCull.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace fut::game::app {
 
@@ -201,6 +202,9 @@ IngameContext::IngameContext(App& app) : Context(app, "Ingame") {}   // orig: 0x
 IngameContext::~IngameContext() { DeleteLevel(); }
 
 void IngameContext::DeleteLevel() {
+#ifdef FUT_VITA
+    continueAfterDeath_ = false;
+#endif
     if (!level_) return;
     if (level_->level) app_.lives = level_->level->lives;   // (DAT_002D687C is a global: the level's view of it)
     // orig: the Session dtor's head 0x000C8421..0x000C8453 (the rest is ~LevelData): the active pad's rumble off,
@@ -213,12 +217,34 @@ void IngameContext::DeleteLevel() {
 }
 
 void IngameContext::Leave(const char* next) {        // orig: 0x0002A220
+#ifdef FUT_VITA
+    // FsDeductLives is part of the level script's checkpoint-respawn sequence.
+    // Keep that VM, its stages and QuickSave alive while the Death splash runs.
+    continueAfterDeath_ = next && std::strcmp(next, "Death") == 0 && level_ && level_->session;
+#endif
     app_.RequestContext(next, 0x0002A233);
     leave = true;                                     // +0x18
 }
 
 bool IngameContext::OnEnter() {                       // orig: 0x0002A9F0
     leave = false;
+#ifdef FUT_VITA
+    if (CanContinueAfterDeath() && !app_.LevelName()[0]) {
+        continueAfterDeath_ = false;
+        level_->level->lives = app_.lives = 5;
+        idleTime = 0;
+        pauseStartReleased = skipStartReleased = false;
+        app_.ActivePad()->DecrementDisabled(0xff);
+        app_.input.SetRumbleEnabled(true, 0.0f);
+        app_.Sound().ResumeAll();
+        // Do not call QuickLoad or teleport here: the retained script resumes
+        // after FsDeductLives and performs its own stage reset / QuickLoad /
+        // player placement, just as it does when lives have not run out.
+        std::fprintf(stderr, "[death] continue checkpoint level=%s saved=%d\n",
+                     level_->level->name.c_str(), int(level_->level->quickSave.has_value()));
+        return true;
+    }
+#endif
     if (!app_.pause) {                                // DAT_002E9428: built by the Intro on the boot path
         app_.pause = std::make_unique<PauseMenu>(app_);   // new(0x6C) 0x000A83F0
         app_.pause->Build();                          // 0x000A8640
@@ -376,6 +402,14 @@ void IngameContext::Render() {                        // orig: 0x0002A320
 
 void IngameContext::OnExit() {                        // orig: 0x0002A240
     app_.cheats.enabled = 0;                          // DAT_002E7C1C+0x34 = 0 (the cheat-code recorder)
+#ifdef FUT_VITA
+    if (CanContinueAfterDeath()) {
+        app_.ActivePad()->SetRumble(0.0f, 0.0f, false);
+        app_.input.SetRumbleEnabled(false, 0.0f);
+        app_.Sound().PauseAll();
+        return;
+    }
+#endif
     DeleteLevel();                                    // delete g_level
 }
 
@@ -393,6 +427,7 @@ DeathContext::DeathContext(App& app) : Context(app, "Death") {   // orig: 0x0002
 bool DeathContext::OnEnter() {                        // orig: 0x0002BEC0
 #ifdef FUT_VITA
     deathScreen={app_.qpc};
+    next = app_.ingame && app_.ingame->CanContinueAfterDeath() ? app_.ingame : nullptr;
     app_.ActivePad()->DecrementDisabled(0xff);
     std::fprintf(stderr,"[death] enter frame=%d\n",int(app_.frame));
 #endif

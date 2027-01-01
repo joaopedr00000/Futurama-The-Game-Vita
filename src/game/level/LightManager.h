@@ -87,6 +87,9 @@ public:
     void SetGlobalLight(LevelData& level, const ni::NiColor& color, const ni::NiPoint3& ambient, u32 type);
 
     LMSource* firstSource = nullptr;                  // orig: +0x04 (newest first)
+#ifdef FUT_VITA
+    std::vector<LMSource*> sorted,playerSources,objectSources;
+#endif
     LMTarget* firstTarget = nullptr;                  // orig: +0x08 (newest first)
     ni::NiPointer<LMTarget> playerTarget;             // orig: +0x0C
     ni::NiPointer<LMSource> globalSource;             // orig: +0x10 (natives 272 / 273)

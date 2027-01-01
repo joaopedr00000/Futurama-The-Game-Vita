@@ -1,5 +1,8 @@
 // The memory-card manager and its flows; see MemoryCards.h.
 #include "game/app/MemoryCards.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 
 #include "engine/ni/NiCull.h"
 #include "engine/ni/NiMath.h"
@@ -1345,6 +1348,9 @@ void SavePanel::Load(App& app) {                      // orig: 0x000E2080 (memca
 }
 
 void SavePanel::Draw() {                              // orig: 0x000E1A00
+#ifdef FUT_VITA
+    vita_perf::DialogScope panelScope;
+#endif
     if (!shown) return;                               // +9
     if (sceneNode) sceneNode->UpdateDownwardPass(time, true);   // (+0x20)->Update(+0xC, 1) (no tests in the original)
     if (animated) animated->UpdateDownwardPass(time, true);     // (+0x24)
@@ -1826,6 +1832,10 @@ bool Dialog::Build(App& app) {                        // orig: 0x000E3B50
 }
 
 void Dialog::Draw() {                                 // orig: 0x000E33A0
+#ifdef FUT_VITA
+    // Called directly by pause and results too, outside MemoryCards::Draw.
+    vita_perf::DialogScope dialogScope;
+#endif
     if (sceneNode) sceneNode->UpdateDownwardPass(time, true);   // (+0x60)->Update(+0x8C, 1) (no tests in the original)
     if (manager) manager->Update(time);               // (+0x94)->vf38(+0x8C)
     if (camera && camera->renderer) camera->renderer->ClearBuffer(nullptr, 4);   // (+0x98)+0x1A8 ->vf44(0, 4)

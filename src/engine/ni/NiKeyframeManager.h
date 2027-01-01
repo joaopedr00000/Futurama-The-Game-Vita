@@ -61,6 +61,7 @@ private:
         std::string key;
         NiPointer<NiSequence> value;
         Item* next = nullptr;
+        u8 bucket = 0;
     };
     static constexpr u32 kHashSize = 37;             // orig: this+0x40
     static u32 Hash(const std::string& key);         // orig: 0x000C3700

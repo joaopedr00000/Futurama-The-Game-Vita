@@ -65,6 +65,8 @@ public:
     bool HardwarePath() const;
 #ifdef FUT_VITA
     void LogAudio(unsigned frames);
+    struct AudioStats { u32 late,limited,peakUs,underruns; };
+    AudioStats TakeAudioStats();
 #endif
 
     // Offline: renders `frames` 32-sample frames of the published state and appends the output samples (24-bit

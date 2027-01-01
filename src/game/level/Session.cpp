@@ -7,6 +7,9 @@
 #include "engine/ni/NiCollision.h"
 #include "engine/ni/NiCull.h"
 #include "platform/vita/Diagnostics.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 #include "engine/ni/NiRenderer.h"
 #include "engine/ni/NiObjects.h"
 #include "game/GameTime.h"
@@ -747,6 +750,9 @@ void LoadingScreen::Update(f32 dt) {                  // orig: 0x000EED90
             if (IsFading()) shade(spinnerTexture.Get(), F(1.0 - double(fadeTime) / fadeLength));
         }
     }
+#ifdef FUT_VITA
+    vita_perf::FlagScope tilesPass(vita_perf::loadingTiles);
+#endif
     if (camera) ni::VisitForCulling(*camera, nullptr);   // 0x00100CE0 (+0x15C: no scene)
 }
 
@@ -994,12 +1000,35 @@ void Session::Render(f32 realDt) {                    // orig: 0x000C8F20
             vita_diag::characterRoots[vita_diag::characterRootCount++]=ch->GetNode();
     }
     #endif
-    { VD_SCOPE(CullScene); if (level.camera) level.camera->Click(); }          // orig: Camera 0x00012410 (the cull pass: NiCull.h)
+    {
+        VD_SCOPE(CullScene);
+#ifdef FUT_VITA
+        vita_perf::FlagScope world(vita_perf::worldPass);
+        vita_perf::FlagScope walker(vita_perf::walkerStage,level.name=="Level1-6");
+        vita_perf::FlagScope temple(vita_perf::temple,level.name=="Level3-4");
+        vita_perf::FlagScope playerOrigin(vita_perf::havePlayer,level.player!=nullptr);
+        const auto* playerRoot=level.player?level.player->GetNode():nullptr;
+        vita_perf::visibleNpcs=0;
+        for(auto* actor:level.characters){
+            if(vita_perf::visibleNpcs==std::size(vita_perf::npcRoots))break;
+            const auto* root=actor?actor->GetNode():nullptr;
+            if(root&&root!=playerRoot&&!root->framesNotDrawn&&!(root->flags&ni::kNiAVHidden))
+                vita_perf::npcRoots[vita_perf::visibleNpcs++]=root;
+        }
+        vita_perf::FlagScope dense(vita_perf::denseStage,level.name=="Level1-7"||vita_perf::visibleNpcs>=3);
+        if(level.player)vita_perf::playerEye=level.player->GetWorldPosition();
+        vita_perf::FlagScope hover(vita_perf::hoverStage,level.name=="Level1-1");
+#endif
+        if (level.camera) level.camera->Click();
+    }
     {
 #ifdef FUT_VITA
         vita_diag::KindScope ui(vita_diag::DrawKind::UI);
 #endif
         if (level.hud) level.hud->Draw();
+#ifdef FUT_VITA
+        vita_perf::FlagScope overlay(vita_perf::overlayPass);
+#endif
         if (level.camera) level.camera->DrawOverlay();
     }
     if (level.player) level.player->RenderView(realDt);
@@ -1028,7 +1057,10 @@ void Session::RenderObjects(f32 realDt) {             // orig: 0x000C9229..0x000
         o = next;
     }
     for (size_t i = 0; i < level.stages.size(); ++i) level.stages[i]->Render();   // orig: Stage::Render 0x000CE340
-    if (level.lightManager) level.lightManager->Update(level, realDt);   // orig: LightManager::Update 0x000C0B50 (vf0C)
+    if (level.lightManager) {
+        VD_SCOPE(Lights);
+        level.lightManager->Update(level, realDt);   // orig: LightManager::Update 0x000C0B50 (vf0C)
+    }
     if (level.player) level.player->RenderUpdate();   // orig: player vf0C
 }
 

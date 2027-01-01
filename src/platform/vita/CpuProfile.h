@@ -6,6 +6,8 @@
 namespace fut::vita_cpu {
 inline std::atomic<int> audioMask{0x40000};
 inline std::atomic<int> audioThreadId{-1};
+inline std::atomic<int> mixThreadId{-1};
+inline std::atomic<unsigned> mixBlocks{0};
 inline int mainMask=0x30000;
 inline int packMask=0x20000;
 inline int Probe(SceSize,void*) {

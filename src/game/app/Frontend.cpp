@@ -1,5 +1,8 @@
 // The front end; see Frontend.h.
 #include "game/app/Frontend.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 
 #include "game/level/LevelData.h"
 #include "game/level/Session.h"
@@ -752,6 +755,12 @@ void FrontendContext::Render() {                      // orig: 0x00021B60
         if (logoManager_) logoManager_->Update(logoTime);   // (+0x60)->vf38(+0x58)
         if (logoNode_) logoNode_->UpdateDownwardPass(logoTime, true);   // (+0x50)->Update(+0x58, 1)
     }
+#ifdef FUT_VITA
+    vita_perf::FlagScope menu(vita_perf::frontendPass);
+    vita_perf::FlagScope load(vita_perf::loadMenu,currentPanel&&currentPanel==loadPanel.get());
+    ++vita_perf::menuFrames;
+    if(currentPanel&&currentPanel!=mainPanel.get())++vita_perf::submenuFrames;
+#endif
     if (camera_) ni::VisitForCulling(*camera_, root_.Get());   // (+0x68)->Click (+0x15C = the root)
     // (the hint text: Mem_ReturnTrue)
     if (labels_) labels_->Update();                   // (+0x38) 0x00025700

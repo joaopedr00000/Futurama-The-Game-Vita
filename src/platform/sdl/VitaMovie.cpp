@@ -44,14 +44,17 @@ void FreeFrame(void*, void* addr) {
 
 struct MoviePlayer::VitaPlayback {
     SceAvPlayerHandle handle = -1;
+    bool created=false,started=false;
     SDL_AudioStream* sound = nullptr;
     GLuint ids[kBuffers]{};
     SceGxmTexture original[kBuffers]{};
     SceGxmTexture* textures[kBuffers]{};
     int index = -1;
     u64 lastVideo = 0;
+    u32 frames=0,packets=0;
 
     ~VitaPlayback() {
+        std::fprintf(stderr,"[movie] closed frames=%u audio_packets=%u\n",frames,packets);
         // The decoder owns the YUV planes. Retire draws and restore vitaGL's
         // small original allocations before either owner releases its memory.
         if (ids[0]) {
@@ -61,15 +64,18 @@ struct MoviePlayer::VitaPlayback {
             glDeleteTextures(kBuffers, ids);
         }
         if (sound) SDL_DestroyAudioStream(sound);
-        if (handle >= 0) {
-            sceAvPlayerStop(handle);
+        if (created) {
+            if(started)sceAvPlayerStop(handle);
             sceAvPlayerClose(handle);
         }
     }
 
     bool Start(const char* path) {
         static const int module = sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);
-        if (module < 0) return false;
+        if (module < 0 && sceSysmoduleIsLoaded(SCE_SYSMODULE_AVPLAYER)!=0) {
+            std::fprintf(stderr,"[movie] module error=%08x\n",unsigned(module));
+            return false;
+        }
         SceAvPlayerInitData init{};
         init.memoryReplacement.allocate = AllocCpu;
         init.memoryReplacement.deallocate = FreeCpu;
@@ -79,16 +85,29 @@ struct MoviePlayer::VitaPlayback {
         init.numOutputVideoFrameBuffers = kBuffers;
         init.autoStart = 1;
         handle = sceAvPlayerInit(&init);
-        if (handle < 0 || sceAvPlayerAddSource(handle, path) < 0) return false;
+        // A Vita user address can have bit 31 set. Only reject null,
+        // the failure sentinel and SCE error codes, not valid 0x8xxx pointers.
+        const u32 value=u32(handle);
+        created=value && value!=0xffffffffu && (value&0xff000000u)!=0x80000000u;
+        if(!created){
+            std::fprintf(stderr,"[movie] init failed=%08x\n",value);
+            return false;
+        }
+        const int result=sceAvPlayerAddSource(handle,path);
+        if(result<0){
+            std::fprintf(stderr,"[movie] source error=%08x handle=%08x\n",unsigned(result),value);
+            return false;
+        }
+        started=true;
 
         glActiveTexture(GL_TEXTURE0);
         glGenTextures(kBuffers, ids);
         for (unsigned i = 0; i < kBuffers; ++i) {
-            if (!ids[i]) return false;
+            if (!ids[i]) {std::fprintf(stderr,"[movie] texture allocation failed %u\n",i);return false;}
             glBindTexture(GL_TEXTURE_2D, ids[i]);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
             textures[i] = vglGetGxmTexture(GL_TEXTURE_2D);
-            if (!textures[i]) return false;
+            if (!textures[i]) {std::fprintf(stderr,"[movie] surface missing %u\n",i);return false;}
             original[i] = *textures[i];
         }
         const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
@@ -111,8 +130,8 @@ struct MoviePlayer::VitaPlayback {
             SceAvPlayerFrameInfo frame{};
             if (!sceAvPlayerGetAudioData(handle, &frame)) break;
             const auto& a = frame.details.audio;
-            if (sound && frame.pData && a.channelCount == 2 && a.sampleRate == 48000)
-                SDL_PutAudioStreamData(sound, frame.pData, a.size);
+            if (sound && frame.pData && a.channelCount == 2 && a.sampleRate == 48000 &&
+                SDL_PutAudioStreamData(sound, frame.pData, a.size))++packets;
         }
     }
 };
@@ -129,6 +148,7 @@ bool MoviePlayer::Open(const char* name) {
     Close();
     const std::string path = std::string("ux0:data/futurama/video/") + name + ".mp4";
     SceIoStat stat{};
+    if(sceIoGetstat("ux0:data/futurama/no_movies",&stat)>=0)return false;
     if (sceIoGetstat(path.c_str(), &stat) < 0 || !stat.st_size) {
         std::fprintf(stderr, "[bandwidth-bound][optional MP4 missing, skipping] %s\n", path.c_str());
         return false;
@@ -139,6 +159,7 @@ bool MoviePlayer::Open(const char* name) {
         return false;
     }
     playback_ = std::move(player);
+    std::fprintf(stderr,"[movie] opened %s\n",path.c_str());
     finished = false;
     return true;
 }
@@ -164,6 +185,7 @@ void MoviePlayer::Pump() {
             sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
             sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
             p.lastVideo = sceKernelGetProcessTimeWide();
+            ++p.frames;
         }
     } else if (p.index >= 0) {
         finished = true;

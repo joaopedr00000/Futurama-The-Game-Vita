@@ -1,5 +1,546 @@
 # PS Vita native experimental port
 
+## 00.55 — mira, Game Over, painéis e desempenho
+
+Instale a Normal (`FUTU00001`) ou a LAB Manual (`FUTL00001`) sobre a edição
+correspondente. Conserve os dados NTSC, os vídeos da 00.50 e os saves em
+`ux0:data/futurama/`. Continuam os limites de 30 FPS, simulação a 60 Hz,
+960×544 e VSync adaptativo.
+
+### Controles e teste físico
+
+- Fry a pé, em terceira pessoa, com arma de fogo: vire para um inimigo
+  visível e segure **R**. Na LAB Manual, segure **Select antes de R** e
+  mantenha os dois pressionados. Para trocar o alvo, solte R e pressione
+  novamente em menos de 0,2 s. A ação 15 usa o gatilho direito. O martelo
+  desativa a trava. D-Pad Cima ativa a mira em primeira pessoa. O walker
+  da 1-6 mira pela câmera e tem controles próprios.
+- Na LAB Manual, R sozinho percorre as 23 fases, L concede armas e munição,
+  Select+L/R envia os gatilhos originais. Entrando em Uptown com R segurado,
+  solte e aperte de novo após a carga. O filtro deixa o LAB ver as bordas
+  físicas para evitar uma segunda troca de fase.
+- Teste Game Over com um toque em X, depois com START e depois sem apertar
+  nada. `DeathContext` captura o toque durante a simulação e mede o tempo de
+  apresentação uma vez por quadro. Antes, o segundo passo com o mesmo relógio
+  podia zerar o intervalo e perder o toque. Confira `[death] enter`, `accept`
+  (ao apertar) e `exit` no log. A saída segue o contexto original ou `Frontend`.
+- Confira **Save successful.**, OK, avisos de erro, pausa e resultados. A
+  iluminação dos diálogos fica isolada da cena, inclusive nas peças XYZ sem
+  textura ou cor por vértice. Usam a cor difusa e o alfa do material na cópia
+  de desenho. A pausa e os resultados evitam desenhar o painel duas vezes.
+- Gire a câmera perto do armário de Hermes e de grades semelhantes. A 00.54
+  estendeu a iluminação fixa a `Hermes_Locker`, `Hermes_Slug_Mesh` e modelos
+  de grades, além de copiar vértices com `baseVertex`. A 00.55 preserva essas
+  peças e descendentes no descarte por tamanho e confere flags e `alphaTestRef`
+  mesmo quando a propriedade de transparência é compartilhada e muda no lugar.
+
+### Referência física: sessão 00.52 de quatro fases
+
+`boot_0052.log`: 301 linhas. `perf_0052.csv`: 2.026 janelas, 118.323 quadros,
+69.370 marcados como gameplay. A tabela usa 1.186 janelas inteiras de gameplay
+com pelo menos dez quadros. Médias simples dos FPS por janela; última coluna:
+menor média de dez janelas consecutivas no mesmo trecho (cerca de 20 s).
+A captura da 1-1 descrita na 00.53 é outra sessão.
+
+| Fase / trecho | Janelas | FPS | Abaixo de 29 | Pior sequência |
+| --- | ---: | ---: | ---: | ---: |
+| 1-5 Stage1 | 193 | 29,74 | 15 | 28,56 |
+| 1-5 Stage2 | 81 | 29,52 | 9 | 26,70 |
+| 1-7 Stage3 | 636 | 29,00 | 164 | 22,98 |
+| 1-6 Stage3 | 93 | 29,06 | 17 | 24,97 |
+| 1-6 Stage4 | 140 | 24,11 | 133 | 19,74 |
+| 2-1 CANA | 43 | 29,98 | 0 | 29,93 |
+
+- **1-6 Stage4**, linhas 1914–1923: 50,99 ms de trabalho por quadro,
+  14,67 ms de atualização e 33,91 ms de renderização. Dentro do render,
+  objetos 17,92 ms e visibilidade 12,78 ms. A linha 1915 chegou a 16,73 FPS
+  em (262,558; 15,813; 1386,735), com 93 esperas antes de reescrever buffers.
+- **1-6 Stage3**, linha 1659: pior janela jogável, 13,99 FPS, renderização
+  52,77 ms, espera 33,02 ms. **1-7 Stage3**, linha 551: 17,39 FPS e espera
+  24,38 ms. Nas linhas 1527–1536 a média de espera foi 7,87 ms por quadro.
+  Os tempos das subetapas se sobrepõem. As três janelas abaixo de 7 FPS
+  ficaram fora do gameplay.
+- **1-5**: 129 das 142 faltas de PCM, 21 na linha 462. Na sessão inteira:
+  6.301 `write_drains`, zero `skipped_draws` e 26 falhas de leitura, incluindo
+  `MusicClip.wav`, `die_land.wav`, `walker/die.wav` e `backdrop.nif`. Conferir
+  no conjunto de dados local. A captura não registrou uma transição `Death`.
+
+### Mudanças e medição
+
+As rotinas comuns reduzem consultas de tipo em trilhas de animação, ignoram
+sequências inativas e encerram a busca de prioridade assim que uma trilha
+superior bloqueia a atual. A busca de alvos reutiliza a direção horizontal e
+limita a lista ordenada a 200 candidatos. A iluminação evita testes de chão
+sem efeito e separa as fontes por destinatário após ordenar. O walker guarda
+trechos da rota e evita atualizar novamente o cockpit após a pose completa.
+O renderizador reaproveita a capacidade dos vetores, evita desempacotar cores
+constantes e copia posições e UV em caminhos específicos. O produtor de áudio
+busca 3.584 amostras no mesmo buffer de 4.096 floats, um bloco adicional
+(5,33 ms em estéreo a 48 kHz). `CpuKernels.c` mantém `-ffast-math` com
+`-fno-associative-math -ffp-contract=off`: no teste host, permitir a
+reordenação alterou os bits de UV no caminho escalar. O workflow compila
+o código de referência em separado, sem `-ffast-math`.
+
+Repetir o combate com cinco ou mais robôs e o trecho da 1-7. Recolher
+`boot_0055.log` e `perf_0055.csv` ou `lab_boot_0055.log`, `lab_perf_0055.csv`
+e `lab_frames_0055.csv`. O CSV separa IA, física, personagens, objetos,
+estágios, scripts, luzes e pico de NPCs visíveis. `lock_held_ticks` conta
+passos com R aceito pela mira em terceira pessoa; `lock_character_ticks` e
+`lock_object_ticks` contam passos com alvo. `r_blocked_frames` conta quadros
+em que o filtro de carga reteve R. FPS, aparência e resposta no aparelho
+continuam pendentes de medição na 00.55.
+
+Para comparar os dois percursos, execute
+`python tools/vita_frames.py perf_0052.csv perf_0055.csv`. O relatório mostra
+a taxa de cada trecho ponderada pelo tempo e a pior média de dez janelas
+consecutivas, excluindo intervalos com menus ou saltos manuais registrados.
+O marcador do Fry usa vermelho com alvo e azul sem alvo.
+
+Pesquisa de ports: [DuskOnVita](https://github.com/NathanKneT/DuskOnVita),
+[Fable Vita](https://github.com/luinog1/fable-vita),
+[nfsu_vita](https://github.com/Horraizer/nfsu_vita) e
+[NOLF](https://github.com/robin994/nolf-vita). A verificação de `AlphaRef`
+em materiais compartilhados tomou NOLF como referência. Para filas, estados e
+índices também foram revisitadas as referências listadas na 00.53.
+
+## 00.53 — fila de desenho e iluminação do armário
+
+Alvo mantido: 30 FPS, 960×544, simulação a 60 Hz e VSync adaptativo.
+No `perf_0052.csv`, considerando janelas com mais de 30 quadros de gameplay,
+a média simples foi 29,78 FPS no Stage1 e 27,35 no Stage2 da 1-1.
+No Stage2, 46 das 86 janelas ficaram abaixo de 29,5 FPS.
+
+Referências consultadas e adaptações locais:
+
+- [Left4Dead2Vita](https://github.com/ukoproductions/Left4Dead2Vita/blob/HEAD/docs/AUDIT_perf_baseline.md):
+  evitar reaplicar cor constante idêntica entre desenhos consecutivos.
+- [FIFA Street 2](https://github.com/vitarchy/fifa-street-2-xbox-vita/blob/HEAD/pc/gpu/nv2a_gpu_gl.inc):
+  reutilizar índices locais também em listas com limites conhecidos, comparando o conteúdo.
+- [Area51-vita](https://github.com/sabaudaniel/Area51-vita/blob/HEAD/Support/Render/vita_pipeline.inl):
+  reaproveitar configuração entre peças consecutivas. Aqui o escopo é a seleção
+  das unidades de textura e os modos simples de combinação.
+- [OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita/blob/HEAD/engine/gfx/vita/gfx_submit.c):
+  filtrar estados redundantes por luz. Com a mesma matriz de visão, uma luz
+  alterada não exige reenviar as demais que permanecem ativas e idênticas.
+
+Sob carga, outras fases usam cópias de geometria dinâmica na fila. Os índices
+curtos validados acompanham essas cópias. No nível máximo de pressão, o
+agrupamento de peças opacas compatíveis aceita até 768 índices por peça.
+
+Teste físico: girar a câmera no armário de Hermes, conferir `[locker]` em
+`boot_0053.log` e repetir o percurso pelo Stage2. O filtro de iluminação
+fixa depende do nome do modelo; confirmar correspondência e aspecto no Vita.
+Comparar `perf_0053.csv` com a captura anterior, incluindo `write_drains`,
+`draw_wait_ms`, `render_ms` e FPS. O ganho ainda não foi medido.
+
+## 00.51 — combates, áudio e cutscenes
+
+Instale Normal ou LAB Manual sobre a versão correspondente, mantendo
+`ux0:data/futurama/` (MP4 da 00.50, dados NTSC e saves). O arquivo vazio
+`no_movies` continua desativando os vídeos.
+
+Vídeos: o `SceAvPlayer` descartava handles válidos com bit 31 (`0x80000000`)
+como se fossem erro e desistia em `[SceAvPlayer setup failed]`. Agora qualquer
+handle diferente de 0, `0xffffffff` e do código `0x80000000` é aceito, com
+`[movie] init/source error=%08x` e checagem de `sceSysmoduleIsLoaded`. X pula
+a cutscene de intermissão também no caminho Vita; START mantém o original.
+
+Mira: D-Pad Cima segue o analógico direto (`platform/vita/CameraInput.h`,
+`Pitch`), sem inversão. A opção de inverter o eixo Y vale só para a câmera em
+terceira pessoa; a primeira pessoa sempre aponta com `-y`.
+
+UI: `vita_perf::overlayPass` cobre `Camera::DrawOverlay`, `dialogue->Render` e
+`MemoryCards::Draw`, com modulação e alpha de textura, blend
+`SRC_ALPHA/ONE_MINUS_SRC_ALPHA` e sem as luzes da cena. Os diálogos de save
+passam por `MemoryCards`; `Death.nif` pertence à tela de Game Over.
+
+Áudio: thread produtora `fut_pcm` (prioridade `0x100000f8`) grava num
+`PcmRing` lock-free de 4096 floats, pré-carregando ~3072 amostras; o SDL
+consome via `Consume` e `pcm_underruns` conta falhas. SFX ADPCM de até
+24576 bytes, dentro de um orçamento total de 2 MiB, são decodificados para
+PCM16 na carga (`Sample::Predecode`), mantendo a paridade com o ADPCM.
+O `Vp` também lê blocos PCM contíguos quando o loop permite.
+
+Desempenho: `FlatBatch` agrupa meshes texturizadas com a mesma textura e
+estado, NEON em `Transform`, VBO retido aceita uniform e o limiar de merge caiu
+para 48/6; `OutsideFrustum` rejeita primeiro pelo plano que rejeitou no quadro
+anterior; 1-7 usa o limiar de `Tiny` de 3 px; `SubSteps` evita divisão e usa
+`StepScale`. Logs `lab_frames_0051.csv`/`perf_0051.csv` passam por `AsyncLog`
+(`fut_log`, fila de 256 KiB, `funopen` + `sceIoWrite`); o cache VFS guarda
+128 ativos de até 16 KiB. O `perf` ganhou `melee_sweeps`, `prop_hits` e
+`zero_tips` para diagnosticar a hitbox das caixas.
+
+Pendente de teste no aparelho: FPS em combate e no menu, cutscene com X e
+START, tela de save, mira em 1ª/3ª pessoa e quebra de caixas. Os logs 00.50
+mostraram o menu ainda limitado a 22–23 FPS (418 draws/frame, `draw_wait`
+~29 ms), porque o budget adaptativo e o merge não atuam no `frontendPass`.
+
+## 00.50 — combates e vídeos NTSC
+
+Instale Normal ou LAB Manual sobre a versão correspondente. Extraia
+`Futurama-Vita-00.50-Cutscenes.zip` em `ux0:data/futurama/`. Confira
+`ux0:data/futurama/video/1-1-01-NTSC.mp4`. Os dois aplicativos usam a
+mesma pasta. O arquivo vazio `ux0:data/futurama/no_movies` desativa os
+vídeos até ser removido. Mantenha os dados originais e os saves.
+
+Os 43 MP4 locais usam H.264 Main 3.1, 640×480, 30 FPS, AAC estéreo
+48 kHz, primeira faixa NTSC. Quando a diferença entre as faixas passou
+de 60 ms, a conversão deste pacote estendeu a última imagem ou acrescentou
+silêncio. SceAvPlayer decodifica e vitaGL preenche a tela de 960×544.
+Testar uma exibição completa, pular outra com START ou X e conferir a
+volta do áudio e do HUD. Procurar `[movie]` no log de inicialização.
+
+Mantidos o limite de 30 FPS, a simulação de 60 Hz e o VSync adaptativo.
+Sob carga, o renderizador agrupa mais peças opacas sem textura e pode
+omitir a casca `QDOutline` de NPCs distantes com três ou mais NPCs
+considerados visíveis. A contagem usa o estado da última passagem de
+visibilidade. Verificar os contornos em 1-4, 1-5 e 1-7.
+
+O mixer processa dois blocos de 32 amostras por distribuição de trabalho
+quando possível. A saída estéreo usa um bloco de antecipação para reduzir
+picos. O SDL recebe um pedido de 1024 amostras; o dispositivo pode ajustar
+esse valor. `lab_perf_0050.csv`: `audio_late_callbacks` conta callbacks
+mais longos que o áudio produzido, sem confirmar falhas no dispositivo;
+`limited_blocks` conta blocos acima da escala e `audio_peak_us` mede o
+pior callback da janela. `lab_frames_0050.csv` inclui NPCs, contornos
+omitidos e tempos de áudio, IA, física e renderização. Tempos aninhados.
+
+Referências de implementação consultadas:
+[The Two Towers](https://github.com/maxxieheart/towers-rebuilt-vita/blob/main/src/platform/sound_mix.c)
+(saída de 1024 amostras e controle de picos) e
+[Burnout 3](https://github.com/gt5juanpiquer-star/Burnout-3-Takedown-Vita/blob/main/src/platform/xbox/xdsound.c)
+(saída de 256 amostras em thread dedicada). O desempenho desta versão
+precisa ser medido no aparelho.
+
+## 00.49 — limite de 30 FPS
+
+Apresentação a 30 FPS (33,33 ms), simulação a 60 Hz e resolução 960×544.
+O VSync automático exige 60 quadros com pelo menos 2 ms de folga e desliga
+ao perder o prazo ou após intervalo de swap acima de 35 ms. Os arquivos
+`vsync` e `no_vsync` continuam disponíveis; `no_vsync` tem prioridade.
+
+Na captura 00.48, Level1-1/Stage2 teve 710 dos 1.275 intervalos acima de
+40 ms. Para comparar, repita o trajeto, os combates de 1-5 e as fases 3-5
+e 3-6. Execute `python tools/vita_pacing.py lab_frames_0049.csv`.
+`write_drains` agora conta esperas pelo último lote que leu o recurso.
+O renderizador reutiliza listas de índices idênticas e o cálculo da esfera
+de cada modelo animado quando os ossos, limites e transformações coincidem.
+
+Nas fases finais, observar os ombros do Destructor ao girar a câmera,
+disparar e recarregar. `missile_draws` conta peças com iluminação fixa e
+`missile_shells` conta grupos de contorno omitidos. Os quatro mísseis ainda
+somem após o disparo e crescem durante a recarga, conforme a animação original.
+FPS e resultado visual da 00.49 aguardam teste no aparelho.
+
+## 00.48 — meta de 60 FPS
+
+Gameplay a 960×544, simulação a 60 Hz. Menus e vídeos mantêm o ritmo anterior.
+O VSync automático liga após 60 quadros consecutivos com pelo menos 2 ms
+de folga. Desliga ao perder o prazo ou após um intervalo de swap acima de
+18 ms. Arquivos opcionais em `ux0:data/futurama/`: `vsync` força ligado;
+`no_vsync` tem prioridade e força desligado. `no_vbo` desliga o cache
+experimental de até 6 MiB para malhas opacas estáveis.
+
+Execute `python tools/vita_pacing.py lab_frames_0048.csv`. O CSV registra
+o estado solicitado ao vitaGL e intervalos entre retornos de swap. O modo
+automático seleciona cenas leves, então compare também o mesmo trajeto
+com `no_vsync`. O LAB descarrega os buffers a cada quatro relatórios
+durante o jogo; encerrar à força pode perder os últimos segundos.
+
+Validar no aparelho: 1-1/Stage2, combate com vários NPCs, contornos do
+retrato, Load Game, mira e alavanca na 1-6, corujas e armadilhas na 3-4.
+Sob carga, detalhes estáticos distantes podem desaparecer e a animação
+de NPCs distantes pode atualizar com menos frequência.
+
+## 00.47 — teste de desempenho
+
+O LAB Manual grava `lab_frames_0047.csv` em `ux0:data/futurama/`.
+Execute `python tools/vita_pacing.py lab_frames_0047.csv` para medir
+intervalos entre retornos de `vglSwapBuffers`. O relatório exclui pausas e
+as bordas de trocas de fase ou área. Os tempos não medem a varredura da tela.
+`work_us` exclui o limitador; `draw_wait_us` faz parte do tempo de renderização.
+`previous_report_us` mede o relatório periódico anterior, incluindo a gravação.
+`merged_parts` conta chamadas de desenho evitadas pelo agrupamento.
+
+Comparar combates em Level1-4/onya e Level1-5/Stage1 com o mesmo trajeto,
+incluindo trechos sem inimigos. Separar os testes com e sem o arquivo `vsync`.
+O modo Normal não grava o CSV quadro a quadro.
+
+## Pendências do teste físico da 00.46
+
+Teste parcial, sem logs da 00.46. Todos os itens abaixo continuam abertos.
+Os números da 00.45 servem apenas como referência histórica.
+
+- [ ] **Coruja:** a sombra defeituosa continua visível mesmo após o ajuste
+  de `QDOutline`. Isolar o desenho que produz o artefato, verificar clones,
+  materiais e passes adicionais. Confirmar em movimento que a coruja fica
+  íntegra e que as sombras dinâmicas permanecem desligadas em todo o jogo.
+- [ ] **Load Game:** corrigir as texturas esbranquiçadas no painel de carga.
+  Conferir iluminação, mistura e cores dos vértices ao abrir a tela pelo
+  menu principal e pela pausa, com e sem um save selecionado.
+- [ ] **Nome do armazenamento:** trocar o rótulo completo `Xbox Hard Disk`
+  por `PS Vita`. Rastrear o caminho de exibição em `LoadPanel` e
+  `MemoryCards`, inclusive imagens com texto e strings externas ao
+  `LanguageDb`. Preservar caminhos, identificadores e saves.
+- [ ] **Robô, fase 1-6:** a alavanca permanece esbranquiçada. Identificar
+  as peças efetivamente desenhadas e conferir material, reflexos e cores
+  dos vértices. Preservar as cores já corrigidas das mãos do Fry.
+- [ ] **Mira, fase 1-6:** o deslocamento de 5% da 00.46 não resolveu a
+  sobreposição. Reavaliar a projeção e a ordem de desenho do cockpit,
+  comparando com o deslocamento desligado. Confirmar que a mira fica
+  livre durante a movimentação e alinhada aos disparos.
+- [ ] **Vários NPCs:** reproduzir combates densos nas fases 1-4 e 1-5.
+  Medir atualização de IA, animação, deformação, submissão de desenhos,
+  distribuição entre núcleos e esperas da fila. Comparar o mesmo trecho
+  antes e depois, preservando a simulação a 60 Hz e a resolução 960×544.
+- [ ] **Travadas:** registrar intervalos entre apresentações por quadro
+  em memória, gravando em lote. Medir trabalho, espera pelo limitador,
+  sincronização de tarefas, drenagem da fila gráfica, apresentação,
+  áudio e leitura de dados. Comparar mediana, p95, p99, máximo e contagem
+  acima de 40 e 50 ms com a meta de 33,33 ms. Separar transições e pausas.
+  Correlacionar os picos com as esperas antes de alterar a sincronização.
+
+## 00.45 — physical Vita test build
+
+The 00.44 manual Lab capture averaged 28.53 FPS across 13,440 frames
+in 234 complete gameplay windows, excluding 23 manual transitions.
+The slowest window ended in Level1-1/Stage2 near (327, -2, 326):
+17.60 FPS with 559 draws/frame. Level1-5/Stage1 near (319, 0, 347)
+reached 18.13 FPS with 184 model draws/frame. Revisit those areas with
+the same clocks. There are no hardware measurements for 00.45 yet.
+
+* The portrait uses an alpha-tested depth mask and clips the torso below
+  the last open row (HUD y=124). Check the lower edge during speech and combat.
+  In Level1-6, check both hands, sleeves and instrument panels. Only the
+  six cockpit arm shapes use their own ambient colours without fog.
+* Look for `[liquid]` in the boot log. Original maps from 16 to 256
+  pixels are combined at 128×128. Quicksand, slime and alien fluid use
+  the three alpha multiplications on their five-layer surfaces. Check the
+  quicksand in Level2-1 (CANA and CANC), Level2-3 (ShipYardB) and
+  Level2-5 (ShipYardK), chapter 3 lava and Level4-1 (Swamp0A and
+  Swamp1E). The 00.44 lava
+  was visible on hardware. Dynamic shadows remain disabled.
+* Shared animated meshes and particles can copy their active vertices
+  into the ordered queue (up to 32 KiB per slot). Larger draws retain
+  write fences. Each skin worker skips weights outside its cached range.
+  Static topology can reuse indices across position, colour or UV edits.
+  Uniform ambient shading on eligible draws uses a constant GL colour.
+  Check duplicated enemies, death fades, particles and pause transitions.
+* New CSV counts: `sand_draws`, `swamp_draws`, `other_liquid_draws`,
+  `liquid_updates` (excluding lava), `walker_arm_draws`, `portrait_masks`,
+  `vertex_snapshots`, `write_drains`, `index_reuses` and `uniform_draws`.
+  Counters report work submitted or performed, not visible pixels.
+  Normal logs: `boot_0045.log`, `perf_0045.csv` and `prompts_0045.log`
+  in `ux0:data/futurama/`. Captures from 00.40–00.44 are retained.
+
+Host validation used the 11 pairs of 16-bit liquid textures from
+`FutNTSC01.img` and the portrait masks from `SysNTSC.img` and
+`FutNTSC02.img`. A separate comparison used 144,173 original bone
+weights (983 skin records), synthetic transforms and positions, and two
+or three vertex ranges. The split and serial outputs matched byte for
+byte, with and without normals. This checks the CPU algorithm only.
+To repeat the optional texture and mask checks after building the host
+tests, run `python3 tests/vita_ntsc.py /path/to/game ./vita-texture`.
+The script opens the installed archives read-only.
+
+## 00.44 — physical Vita test build
+
+The 00.43 manual Lab run covered all 23 levels. Excluding transition windows
+left 34,210 gameplay frames in 1,288.20 seconds (26.56 FPS). The 47 windows
+below 20 FPS averaged 408.5 draws and 43.9 ms of rendering per frame.
+Render time includes queue waits. No 00.44 hardware measurements yet.
+
+* Dynamic shadow projectors, masks and dedicated shadow meshes are disabled.
+  The old shadow and character sphere-map markers have no effect. Baked
+  shading in the scenery remains. World models use fixed diffuse colour
+  and can skip normal deformation. Check costumes, death fades and props.
+* Lava surfaces combine the original glow and background on the CPU.
+  A texel change triggers a new upload. Animated vertex colours and wave
+  heights continue between uploads. The lava enemy retains its own effect.
+  Check the chapter 3 surfaces from multiple angles. Look for `[lava]`
+  in the boot log and `lava_draws`, `lava_updates`, `shadow_meshes_hidden`
+  in the CSV. Counts describe submissions, updates and filtered visits.
+* Unmodified vertex buffers can reuse cached geometry by revision. A write
+  requires rechecking the bytes. Texture wrapping and filtering share the
+  texture lookup. The 960×544 display, 30 FPS cap and 60 Hz simulation remain.
+* Revisit Level1-5/Stage1 (331, 1, 315), Level1-3/SubwayA (-744, 4, -168)
+  and Level3-5/courtyard_2 (-135, 40, -123) with matching clocks. The normal
+  version writes `boot_0044.log` and `perf_0044.csv` in `ux0:data/futurama/`.
+  See [Manual Lab](#manual-lab) for the separate manual controls and logs.
+
+## 00.43 — physical Vita test build
+
+The 00.42 device capture covers 12,285 gameplay frames in 457.94 s
+(26.83 FPS; 28.44 in Stage1 and 25.08 in Stage2, grouped by window end).
+The slowest interval ended near (319.9, -2.1, 358.8) at 13.96 FPS.
+No shadow mask draws, skipped draws or errors were recorded in these 227
+gameplay windows. The main menu and player shading were reported fixed.
+Front-end vertex preparation took about 32 ms in several 418-draw windows.
+00.42 did not distinguish submenus. These are different runs from 00.41.
+
+* Menu and pause scenes can use the ordered render queue. Vertex colours
+  are reused only when the original bytes, world matrix, material, active
+  lights and relevant render states match. Linear point lights with zero
+  ambient use one squared distance for both normalization and attenuation.
+  The larger mesh cache trades heap space for fewer rebuilds. Complete
+  validated mesh lists retain their index bounds until rewritten.
+* Pause uses the front-end lighting path with outlines disabled. Standard
+  blended text and panel textures reject zero-alpha fragments before a
+  depth write, preserving the layers behind transparent pixels. Starting
+  a new scene clears residual ambient light. Instance roots include rigid
+  parts under characters and game objects; these skip projected shadows
+  and, by default, sphere mapping. Room geometry retains its effects.
+* 00.42 suppressed 3,345 hover glow visits, but matched zero platform
+  parts. The five NTSC names are `PlatformShape1:0` through `:4`. These
+  now use fixed diffuse colour with their existing textures and alpha.
+  This deliberately removes moving highlights from the platform.
+* Stay on each menu for at least five seconds. Try options, loading and
+  pause, then check the same Stage2 route, NPCs and hover from several
+  angles. Copy `boot_0043.log` and `perf_0043.csv` before relaunching.
+  `tools/vita_frames.py` splits complete menu, submenu, pause and gameplay
+  windows. `menu_frames` includes `submenu_frames`; `pause_frames` is
+  separate. `model_draws` counts instance mesh visits; `lighting_hits`
+  and `lighting_misses` count eligible CPU-lit cache lookups. Hardware
+  performance and visual results for 00.43 remain unverified.
+
+### Manual Lab
+
+Build `cmake --build build-vita --target futurama_manual_package --parallel 4`.
+`Futurama-Vita-lab-manual.vpk` contains `lab.enable` and `lab.manual`. It
+replaces the automated Lab (`FUTL00001`) and coexists with the game
+(`FUTU00001`). The Lab reads the same game assets and stores saves only in
+memory. It ignores `benchmark.txt`, `lab_campaign` and `lab_survey`.
+
+* Play starts at the first installed campaign level. Tap R during gameplay
+  to load the next level with five lives and no carry data. The last level
+  wraps to the first. A jump does not award completion. Release R between
+  jumps. A press during loading, a movie or pause does not queue a jump.
+* Tap L with Fry on foot, outside climbing or weapon changes. Missing
+  weapons require a model and draw animation in the current level. L also
+  refills owned guns. R takes priority if both buttons are pressed.
+* Hold Select **before** L or R for the usual triggers. Use D-pad left
+  and right to cycle weapons. The normal game retains its controls.
+* Copy `ux0:data/futurama/lab_perf_0045.csv`, `lab_decisions_0045.log`,
+  `lab_boot_0045.log` and `prompts_0045.log` before restarting. The CSV and decisions file are
+  recreated on launch. Each CSV row covers roughly two seconds, with the
+  level, stage and position sampled at the end. The decisions file lists
+  ready levels, R transitions and L results. The five `owned` digits are
+  hammer, pistol, shotgun, railgun and machine gun, in that order.
+  Run `python tools/vita_frames.py lab_perf_0045.csv` with the matching
+  decisions file beside the CSV to exclude windows containing R jumps.
+
+## 00.42 — physical Vita test build
+
+The normal 00.41 capture covers 2,895 gameplay frames in 121.39 s, averaging
+23.85 FPS. Level1-1 averaged 26.89 FPS in Stage1 and 22.10 in Stage2.
+The worst reporting interval (12.14 FPS, 804 draws/frame, 62.82 ms render)
+ended near (313.5, -2.1, 378.5). The route differs from the 00.40 capture.
+All 60 gameplay intervals ended with zero shadow mask draws. The player
+still reported shading artifacts, a washed-out menu and a flashing hover.
+
+* The normal four-core profile sends batches of up to eight indexed world
+  draws to CPU 1. The game thread continues traversing the scene. The queue
+  holds at most four batches. Draws are ordered and all outstanding reads
+  finish before rewriting buffers, changing targets, uploading new textures,
+  clearing, ending a scene or presenting. Only one thread calls vitaGL at
+  a time. Three-core mode and failed thread creation use the serial path.
+  For comparison or if the game hangs, create an empty
+  `ux0:data/futurama/serial_render` and relaunch. Delete it to retry the queue.
+* Menu, portrait and skinned meshes use CPU vertex
+  lighting for non-specular directional and point lights. Simple texture
+  operations use native MODULATE/REPLACE with matching alpha. Character
+  `newshade.tga` sphere mapping defaults off; `character_sphere_map` enables
+  it independently of `character_shadows`. Level1-1 skips both hover glow
+  groups during culling. The model, animation and collision data stay intact.
+* Check the main menu, portrait and player while turning the camera in
+  Stage2. Walk around the platform and board it. Save `boot_0042.log` and
+  `perf_0042.csv` from `ux0:data/futurama/` before relaunching. `queued_draws`
+  counts submitted packets, `draw_wait_ms` averages producer waits per frame,
+  and `renderer_run_clocks` tracks the sixth thread. `mask_draws` now covers
+  the entire window. `hidden_hover_groups` counts suppressed visits and
+  `platform_draws` counts geometry visits. These counters cannot certify the
+  rendered image. Timings on concurrent threads overlap.
+
+## 00.41 — physical Vita test build
+
+The 00.40 physical Vita capture has 65 gameplay-only windows (3,022 frames,
+131.68 seconds, 22.95 FPS aggregate). Window averages ranged from 11.27 to
+29.84 FPS. Rendering averaged 29.13 ms per frame, update 8.00 ms and services
+3.48 ms. The separate Lab baseline ended early. Its thread samples show the
+main and audio threads running much longer than the two workers. The normal
+capture recorded zero dispatched geometry and skin jobs. These measurements
+describe 00.40. See the following build's notes for the 00.41 capture.
+
+* On a confirmed four-core setup, the SDL mixer can share blocks of at least
+  six voices with a helper on CPU 2. Stream notifications stay on one lane.
+  Voice state and range caches are independent; integer sums merge before
+  clipping. Three-core systems and failed helper creation use serial mixing.
+  Create an empty `serial_mixer` in `ux0:data/futurama/` before launch for
+  comparison if the audio crackles. Small draw and geometry batches use
+  CPU 1 and the game thread. Skin jobs start at 128 vertices and 192 weights.
+* Character shadow targets and projectors are disabled by default, including
+  with `full_effects`. To compare, create `character_shadows` and remove
+  `no_projected_shadows`. Baked scenery shading and authored room lights remain.
+  The portrait uses lights without player texture effects or silhouette strips.
+  Level1-1 skips the six red glow cards on the Hover clone and disables depth
+  writes for the blue glow. The platform meshes and collision box are unchanged.
+* Copy `perf_0041.csv` and `boot_0041.log` before launching either package again.
+  The CSV includes player position and stage at the end of each reporting window,
+  raw thread clock deltas, last CPU, affinity and `mix_worker_blocks`. Blank
+  clock deltas indicate a missing reference or unavailable thread. These are
+  application samples; use an external monitor for whole-core usage.
+* On the console, circle the hover platform, rotate the camera, watch the
+  portrait while moving, and check effects and sound during combat. Capture a
+  short clip if flashing persists. The normal build runs no Lab route.
+
+## 00.40 — frame budget and shadow receivers
+
+The normal package uses 960×544, a 30 Hz presentation deadline and the existing
+60 Hz simulation. Clocks, audio, AI, player input and save paths are unchanged.
+The renderer checks each rigid receiver's world sphere against the two axes of
+the player's parallel projector. A clamped white border has no multiplicative
+effect outside the mask. Skip only that pass, keeping the object, its other
+passes and the original draw order. Skinned, unbounded and untagged receivers
+keep the original path. The silhouette packs positions and constant color.
+Liquid render targets no longer trigger the extra shadow `glFinish` based on
+size alone. The full screen texture pipeline is reused independently of mutable
+per-draw properties. Four-way mesh caching still checks source bytes. Outline
+world transforms use single-precision NEON, so edge pixels may differ.
+
+Adaptive effects only react to sustained gameplay overruns with at least
+18 ms spent rendering. At tier 1 the player mask refreshes every second frame,
+its projector still follows the player, and distant world outlines are omitted.
+Tier 2 turns off the player's projected shadow and keeps nearby outlines.
+Tier 3 omits all world outlines. The HUD is outside this policy. Quality
+recovers one tier after sustained headroom (90 frames below 26.5 ms with a
+penalty for slower frames). Menus reset the controller.
+
+Optional empty files in `ux0:data/futurama/`, checked on launch:
+
+* `full_effects`: keep all effect updates and retain optimizations.
+* `legacy_render`: opt out of the new effects policy and renderer optimizations
+  for troubleshooting. `legacy_gl_state` disables GL state reuse alone.
+* `capture_masks`: enable the two 128×128 BMP captures. `trace_all` enables
+  detailed profiling; both can perturb performance.
+* `keep_logs`: preserve earlier builds' logs. Copy `perf_0040.csv` and
+  `boot_0040.log` after a run, before starting another session.
+
+Lab (`FUTL00001`) uses in-memory saves. Without `benchmark.txt` or the campaign
+markers it runs Level1-1, Level3-5 and Level5-2, each in baseline, full and
+adaptive modes. For a single measurement use e.g. `Level1-1 adaptive idle`
+in `benchmark.txt`. Variant `stress` forces each tier for 340 input polls to
+exercise the fallback paths on fast hosts. Run `python tools/vita_frames.py`
+with individual per-frame CSV paths for the timings. The test routes cover
+short sections only. Use real hardware to establish performance and compare
+the same routes, stage names and end positions.
+
+References: [BLACK release notes](https://github.com/HenryKun55/black-vita/releases)
+on avoiding GPU work for invisible objects, [Halo CE's settings](https://github.com/ChupathingyCE/halo-ce-vita#graphics)
+on shadow quality and distant detail, [Burnout 3's vitaGL changes](https://github.com/gt5juanpiquer-star/Burnout-3-Takedown-Vita/blob/HEAD/patches/vitaGL-burnout3.patch)
+on vertex arrays and GPU profiling, and [Destroy All Humans 2](https://github.com/arielxflores/DestroyAllHumans2-Vita)
+on optional core access. This build retains the SDK's vitaGL, split attribute
+arrays and the existing runtime core probe.
+
 The Vita target builds the original reconstructed C++ game and uses the original VFS/XBE validation, game App and voice processor. Since 00.05 the Vita uses SceAvPlayer for optional MP4 movies. It does not run Xbox machine code or use an emulator. The new vitaGL fixed-function graphics backend is incomplete (partial two-stage texturing and approximate lighting, fog and stencil); this is not a stable release.
 
 ## Build

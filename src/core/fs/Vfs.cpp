@@ -68,6 +68,8 @@ bool Vfs::Open(const std::string& source, std::string& error) {
     directory_.clear();
 #ifdef FUT_VITA
     CloseDescriptors();resolved_.clear();
+    for(auto& entry:assets_)entry={};
+    deathImage_={};
 #endif
     archives_ = ArchiveSet();
     std::error_code ec;
@@ -226,6 +228,16 @@ bool Vfs::ReadFile(const std::string& name, std::vector<u8>& out) const {
     VD_SCOPE(File);
 #ifdef FUT_VITA
     ++vita_diag::files;
+    const bool death=name.ends_with("\\Death.nif")||name.ends_with("/Death.nif");
+    auto& asset=death?deathImage_:assets_[std::hash<std::string>{}(name)&127];
+    if(!asset.bytes.empty()&&asset.name==name){out=asset.bytes;return true;}
+    auto remember=[&](){
+        if(!out.empty()&&out.size()<=(death?1152*1024:16384)){
+            asset.name=name;
+            asset.bytes=std::vector<u8>(out);
+        }
+        return true;
+    };
     const auto started=vita_diag::Now();
     auto done=[&](bool ok){if(!ok){++vita_diag::misses;vita_diag::Error("file",name.c_str(),"lookup_or_read_failed");} if(vita_diag::verbose || vita_diag::Now()-started>10000)std::fprintf(stderr,"[diag][file] name=%s ok=%d bytes=%u us=%llu\n",name.c_str(),int(ok),unsigned(out.size()),(unsigned long long)(vita_diag::Now()-started));return ok;};
 #else
@@ -234,12 +246,20 @@ bool Vfs::ReadFile(const std::string& name, std::vector<u8>& out) const {
     ArchiveSet::Hit hit;
     if (archives_.Find(name.c_str(), hit)) {
         out.resize(hit.size);
-        return done(hit.size == 0 || ReadDisc(archives_.PathOf(hit.archive), hit.offset, out.data(), hit.size));
+        const bool ok=done(hit.size == 0 || ReadDisc(archives_.PathOf(hit.archive), hit.offset, out.data(), hit.size));
+#ifdef FUT_VITA
+        if(ok)return remember();
+#endif
+        return ok;
     }
     u64 size;
     if (!DiscFileSize(name, size)) return done(false);
     out.resize(static_cast<size_t>(size));
-    return done(size == 0 || ReadDisc(name, 0, out.data(), static_cast<size_t>(size)));
+    const bool ok=done(size == 0 || ReadDisc(name, 0, out.data(), static_cast<size_t>(size)));
+#ifdef FUT_VITA
+    if(ok)return remember();
+#endif
+    return ok;
 }
 
 bool Vfs::Exists(const std::string& name) const {

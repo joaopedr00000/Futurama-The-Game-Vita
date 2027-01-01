@@ -1,6 +1,7 @@
 // The game camera; see Camera.h and docs/analysis/camera.md (section numbers below). x87 conventions as in the
 // physics code: doubles for values on the x87 stack, F() = an FSTP to float, each comparison by its FNSTSW idiom.
 #include "game/level/Camera.h"
+#include "platform/vita/CameraInput.h"
 
 #include "core/CrtRand.h"
 #include "core/CrtString.h"
@@ -597,7 +598,8 @@ void Camera::PathToChaseMode(f32 dt) {                // orig: 0x00019180 (thisc
     const double t = double(dt) + pathTime;           // FLD dt; FADD +0x10C
     pathTime = F(t);                                  // FST
     if (t >= pathDuration) pathTime = pathDuration;   // FCOMP +0x110 (unrounded sum); TEST AH,1; JNE (NaN: kept)
-    const f32 u = F(double(pathTime) / pathDuration); // FLD +0x10C; FDIV +0x110; FSTP (the float argument)
+    const double reciprocal=1.0/pathDuration;
+    const f32 u = F(double(pathTime)*reciprocal);
     if (pathFollow) {                                 // +0x114: the end moved with the target (target + end - start)
         const NiPoint3 tp = target->GetWorldPosition();   // vf34
         const f32 ez = F(double(tp.z) + pathEnd.z);
@@ -618,7 +620,7 @@ void Camera::PathToChaseMode(f32 dt) {                // orig: 0x00019180 (thisc
     }
     const double mx = double(L.x) - pathLook.x, my = double(L.y) - pathLook.y;
     const f32 mz = F(double(L.z) - pathLook.z);
-    const f32 w = F(1.0 - (double(pathDuration) - pathTime) / pathDuration);   // FLD; FSUB; FDIV; FSUBR 1.0; FSTP
+    const f32 w = F(1.0 - (double(pathDuration) - pathTime)*reciprocal);
     const f32 bx = F(mx * w);
     lookAt = {F(double(bx) + pathLook.x), F(my * w + pathLook.y), F(double(mz) * w + pathLook.z)};
     dirtyLookAt = 1;                                  // +0xA2
@@ -859,6 +861,9 @@ void Camera::FirstPersonMode() {
     }
     // the dead zone: the smaller of the two stick values is dropped when at most 0.3 of the larger (0x00293B18)
     double v = P->lookY;                              // FLD P+0xB28 (kept)
+#ifdef FUT_VITA
+    v=vita_input::Pitch(P->lookY,true,vita_input::invertOrbit);
+#endif
     f32 h = P->lookX;                                 // P+0xB2C -> esp+0x10
     const double av = std::fabs(v), ah = std::fabs(double(h));
     if (av > ah) {                                    // FCOMP ST(1); TEST AH,0x41; JNE (NaN: the other side)
@@ -960,7 +965,8 @@ void Camera::PathToStaticTargetMode(f32 dt) {         // orig: 0x00018C00 (thisc
     const double t = double(dt) + pathTime;           // FLD dt; FADD +0x10C
     pathTime = F(t);                                  // FST
     if (t >= pathDuration) pathTime = pathDuration;   // FCOMP +0x110 (unrounded sum); TEST AH,1; JNE (NaN: kept)
-    const f32 u = F(double(pathTime) / pathDuration); // FLD +0x10C; FDIV +0x110; FSTP (the float argument)
+    const double reciprocal=1.0/pathDuration;
+    const f32 u = F(double(pathTime)*reciprocal);
     position = QuadraticPath(u, pathStart, pathControl, pathEnd);   // 0x00011B50
     dirtyTranslate = 1;                               // +0xA1
     if (!tracked) return;                             // (the original reads the record without a null check)
@@ -969,7 +975,7 @@ void Camera::PathToStaticTargetMode(f32 dt) {         // orig: 0x00018C00 (thisc
     //  overwrite all of +0x54 from +0x124)
     const double mx = double(p.x) - pathLook.x, my = double(p.y) - pathLook.y;
     const f32 mz = F(double(p.z) - pathLook.z);
-    const f32 w = F(1.0 - (double(pathDuration) - pathTime) / pathDuration);   // FLD; FSUB; FDIV; FSUBR 1.0; FSTP
+    const f32 w = F(1.0 - (double(pathDuration) - pathTime)*reciprocal);
     const f32 bx = F(mx * w);
     lookAt = {F(double(bx) + pathLook.x), F(my * w + pathLook.y), F(double(mz) * w + pathLook.z)};
     dirtyLookAt = 1;                                  // +0xA2
@@ -1364,7 +1370,11 @@ void Camera::FollowMode(f32 dt) {                     // orig: 0x00015990
             if (std::fabs(v) < 0.01f) yawIn = 0.0f;
             turn = 1.0f;
         } else {
+#ifdef FUT_VITA
+            const double v = double(pitchGain)*vita_input::Pitch(P->orbitY,false,vita_input::invertOrbit)*8.0;
+#else
             const double v = (double(pitchGain) * P->orbitY) * 8.0f;
+#endif
             pitchIn = F(v);
             if (std::fabs(v) < 0.01f) pitchIn = 0.0f;
         }

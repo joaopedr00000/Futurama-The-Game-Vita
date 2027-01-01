@@ -52,6 +52,8 @@ void LoadRotKeys(NiStream& s, KeyType type, u32 count, RotKeys& out);
 
 // =====================================================================================================================
 class NiNode;
+class NiAVObject;
+class NiKeyframeData;
 class NiExtraData;
 class NiTimeController;
 class NiProperty;
@@ -67,6 +69,12 @@ struct NiGeometryRendererData;
 
 class NiObject : public NiRefObject {
 public:
+#ifdef FUT_VITA
+    // Checked virtual queries for the inner animation loop. Unlike a cached
+    // downcast these also follow controller replacement and retargeting.
+    virtual NiTimeController* AsTimeController() { return nullptr; }
+    virtual NiKeyframeData* AsKeyframeData() { return nullptr; }
+#endif
     static constexpr std::string_view kClassName = "NiObject";
     virtual std::string_view ClassName() const = 0;
     virtual void LoadBinary(NiStream& s);            // orig: 0x000FE020 (registers the object with the stream)
@@ -86,6 +94,9 @@ public:
 class NiObjectNET : public NiObject {
 public:
     FUT_NI_CLASS(NiObjectNET)
+#ifdef FUT_VITA
+    virtual NiAVObject* AsAVObject() { return nullptr; }
+#endif
     void LoadBinary(NiStream& s) override;           // orig: 0x000FE360
     void LinkObject(NiStream& s) override;           // orig: 0x000FE5F0
     std::string name;
@@ -159,6 +170,9 @@ public:
 class NiAVObject : public NiObjectNET {
 public:
     FUT_NI_CLASS(NiAVObject)
+#ifdef FUT_VITA
+    NiAVObject* AsAVObject() override { return this; }
+#endif
     void LoadBinary(NiStream& s) override;           // orig: 0x00102380
     void LinkObject(NiStream& s) override;           // orig: 0x00102580
     // The render data pushed down the scene graph (renderer_lighting_port.md 1; NiRenderState.cpp).
@@ -174,6 +188,10 @@ public:
     // itself (copy false) or a copy (0x0014D520) with each own property in its type's slot (list order).
     NiPointer<NiPropertyState> MergeProperties(NiPropertyState* parentState, bool copy) const;
     u16 flags = 0x80;                                // orig: ctor 0x00102990 (selective-update bits 0x70 off, 0x80 on)
+#ifdef FUT_VITA
+    bool shadowMesh = false;
+    bool fixedLightingProp = false;
+#endif
     NiTransform local;                               // orig: this+0x30
     NiPoint3 velocity;
     std::vector<u32> propertyLinks;
@@ -203,6 +221,9 @@ public:
     // The cull pass (NiCull.h; docs/analysis/cull_counter_port.md): frames since the object was last drawn, written
     // only by the pass (no constructor writes it: a test hook gives new game nodes the original's leftover byte).
     u8 framesNotDrawn = 0;                           // orig: this+0xB2
+#ifdef FUT_VITA
+    mutable u8 rejectPlane=255;
+#endif
     virtual void OnNotDrawn();                       // orig: vtbl+0x50 (slot 20) 0x00101A00: ++ saturating
     virtual void OnVisible(NiCullPass& pass) { (void)pass; }   // orig: vtbl+0x84 (slot 33): display (draw)
 };
@@ -210,6 +231,11 @@ public:
 class NiNode : public NiAVObject {
 public:
     FUT_NI_CLASS(NiNode)
+#ifdef FUT_VITA
+    // Runtime instance only. The model below this node may be shared by
+    // several objects and can move between rooms during play.
+    bool gameObjectRoot = false;
+#endif
     NiNode() { flags |= kNiAVVisualBound; }          // orig: 0x00105C10
     ~NiNode() override;                              // orig: 0x00106740 (detaches its effects and its children)
     void LoadBinary(NiStream& s) override;           // orig: 0x00104B80
@@ -936,6 +962,12 @@ public:
 class NiTimeController : public NiObject {
 public:
     FUT_NI_CLASS(NiTimeController)
+#ifdef FUT_VITA
+    NiTimeController* AsTimeController() override { return this; }
+    // Empty tracks still participate in the original priority rule.
+    enum class Track { Other, Empty, Ready };
+    virtual Track SequenceTrack() const { return Track::Other; }
+#endif
     // flags (this+0x08): bit 0 app-time (first update counts from 0), bits 1-2 cycle type (0 loop, 1 reverse,
     // 2 clamp), bit 3 active.
     bool IsActive() const { return (flags & 8) != 0; }                       // orig: 0x0013EBF0
@@ -994,6 +1026,9 @@ class NiVisData;
 class NiKeyframeController : public NiSingleDataController {
 public:
     FUT_NI_CLASS(NiKeyframeController)
+#ifdef FUT_VITA
+    Track SequenceTrack() const override { return dataPtr ? Track::Ready : Track::Empty; }
+#endif
     NiKeyframeController() { computeScaledFirst = false; }   // orig: CreateObject 0x00127850 clears this+0x34
     void Update(f32 time) override;                  // orig: 0x001270B0
     bool IsTransformController() const override { return true; }
@@ -1017,6 +1052,9 @@ public:
 class NiVisController : public NiSingleDataController {
 public:
     FUT_NI_CLASS(NiVisController)
+#ifdef FUT_VITA
+    Track SequenceTrack() const override { return dataPtr ? Track::Ready : Track::Empty; }
+#endif
     void Update(f32 time) override;                  // orig: 0x00129A60 (hidden flag of the target)
     bool IsTransformController() const override { return true; }
     u32 lastIndex = 0;                               // orig: this+0x48
@@ -1039,6 +1077,9 @@ public:
 class NiUVController : public NiTimeController {
 public:
     FUT_NI_CLASS(NiUVController)
+#ifdef FUT_VITA
+    Track SequenceTrack() const override { return dataPtr ? Track::Ready : Track::Empty; }
+#endif
     void LoadBinary(NiStream& s) override;           // orig: 0x00129000
     void LinkObject(NiStream& s) override;           // orig: 0x00129030
     void Update(f32 time) override;                  // orig: 0x001286F0 (marks the UVs dirty)
@@ -1099,6 +1140,9 @@ public:
 class NiKeyframeData : public NiObject {
 public:
     FUT_NI_CLASS(NiKeyframeData)
+#ifdef FUT_VITA
+    NiKeyframeData* AsKeyframeData() override { return this; }
+#endif
     void LoadBinary(NiStream& s) override;           // orig: 0x00126BA0
     RotKeys rotations;
     PosKeys positions;
@@ -1264,6 +1308,13 @@ public:
     void LinkObject(NiStream& s) override;           // orig: 0x0010DF20
     // orig: 0x0010E140. Model-space bound of the skinned mesh from the bones' current world transforms.
     NiBound ComputeModelBound() const;
+#ifdef FUT_VITA
+    // Per instance: clones share the mesh but can have different poses.
+    struct BoundInput { NiTransform world; NiBound sphere; };
+    mutable std::vector<BoundInput> boundInputs;
+    mutable NiTransform boundRoot, boundSkin;
+    mutable NiBound cachedBound;
+#endif
     u32 skinDataLink = kNullLink, rootParentLink = kNullLink;
     std::vector<u32> boneLinks;
     NiPointer<NiSkinData> skinData;                  // orig: this+0x08

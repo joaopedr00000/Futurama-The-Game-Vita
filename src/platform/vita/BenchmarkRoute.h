@@ -4,6 +4,21 @@
 #include <vector>
 #include <array>
 namespace fut::vita_bench {
+// Repeatable controller route for measuring changing views. Use normal
+// collisions, level triggers and movement. Some levels constrain the camera.
+inline input::GamepadState Explore(unsigned i) {
+    input::GamepadState p{};
+    if (i < 105) p.thumbLX = 30000;
+    else if (i < 260) p.thumbLY = 30000;
+    else if (i < 370) { p.thumbLX = -28000; p.thumbLY = 12000; }
+    else if (i < 480) p.thumbRX = 24000;
+    else if (i < 660) { p.thumbLY = 30000; p.thumbRX = -10500; }
+    else if (i < 800) { p.thumbLX = -17000; p.thumbLY = -22000; }
+    else p.thumbRX = -23000;
+    for (unsigned tick : {60u, 190u, 315u, 560u, 728u})
+        if (i >= tick && i < tick+8) p.analog[1] = 255;
+    return p;
+}
 class Route {
     static constexpr unsigned warmup=120, length=900;
     std::vector<input::GamepadState> samples;
@@ -41,6 +56,8 @@ public:
         if(ticks_>=warmup){
             const unsigned i=ticks_-warmup;
             if(!std::strcmp(config.mode,"record")){result=physical;samples.push_back(result);}
+            else if(!std::strcmp(config.mode,"explore"))result=Explore(i);
+            else if(!std::strcmp(config.mode,"pilot"))result=physical;
             else if(!std::strcmp(config.mode,"replay")&&i<samples.size())result=samples[i];
             else if(!std::strcmp(config.mode,"scripted")){
                 // Fixed tick-indexed local camera/movement probe, not AI navigation.

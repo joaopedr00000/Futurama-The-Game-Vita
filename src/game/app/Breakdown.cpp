@@ -1,5 +1,8 @@
 // The end-of-level menu; see Breakdown.h.
 #include "game/app/Breakdown.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 
 #include "core/CrtString.h"
 #include "engine/ni/NiCull.h"
@@ -253,6 +256,10 @@ void Breakdown::StartSequence(const char* name) {     // orig: 0x000A5810
 
 void Breakdown::Draw() {                              // orig: 0x000A4C40
     if (!open) return;                                // +1
+#ifdef FUT_VITA
+    vita_perf::FlagScope panel(vita_perf::resultsPass);
+    vita_perf::FlagScope overlay(vita_perf::overlayPass);
+#endif
     if (camera && camera->renderer) camera->renderer->ClearBuffer(nullptr, 4);   // (+0x24)+0x1A8 vf44(0, 4)
     if (manager) manager->Update(time);               // (+0x14)->vf38(+0x5C)
     if (scene) {
@@ -261,6 +268,9 @@ void Breakdown::Draw() {                              // orig: 0x000A4C40
     }
     if (camera) ni::VisitForCulling(*camera, scene.Get());   // (+0x24) Click 0x00100CE0
     if (text) text->UpdateCamera();                   // (+0x68) 0x00098D70
+#ifdef FUT_VITA
+    if(app.memoryCards->running)return; // App::Frame draws the shared dialog above the save panel.
+#endif
     if (confirm == 1 || confirm == 2 || confirm == 3 || app.memoryCards->dialog.Animating())   // 0x000E3020
         app.memoryCards->dialog.Draw();               // ((App+0xF4)+0x10) 0x000E33A0
 }

@@ -44,6 +44,9 @@ private:
     bool pal_ = false;
 #ifdef FUT_VITA
     mutable std::unordered_map<std::string,std::string> resolved_;
+    struct CachedAsset { std::string name; std::vector<u8> bytes; };
+    mutable CachedAsset assets_[128];
+    mutable CachedAsset deathImage_;
     mutable std::unordered_map<std::string,int> descriptors_;
     void CloseDescriptors() const;
 #endif

@@ -137,7 +137,7 @@ inline void VitaPromptAtlas(ni::NiPointer<ni::NiObject>& texture,const std::vect
         ++changed;
         std::fprintf(stderr,"[prompts] mode=%s mapped code=0x%02X original=%s icon=%.*s\n",gameplay?"gameplay":"menu",code,name.c_str(),int(icon.size()),icon.data());
     }
-    if(auto* report=std::fopen("ux0:data/futurama/prompts_0031.log",gameplay?"a":"w")){
+    if(auto* report=std::fopen("ux0:data/futurama/prompts_0055.log",gameplay?"a":"w")){
         std::fprintf(report,"mode=%s retail=%d mapped=%u\n",gameplay?"gameplay":"menu",int(retail),changed);
         std::fclose(report);
     }

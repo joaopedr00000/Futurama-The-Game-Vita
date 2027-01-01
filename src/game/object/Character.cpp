@@ -2,6 +2,7 @@
 #include "game/object/Character.h"
 #ifdef FUT_VITA
 #include "platform/vita/CharacterShadow.h"
+#include "platform/vita/FrameBudget.h"
 #endif
 #include "game/object/Pickup.h"
 
@@ -386,6 +387,9 @@ void Character::AddDefSequences() {                   // orig: 0x0003DEA0
 }
 
 void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
+#ifdef FUT_VITA
+    (void)draw;
+#else
     if (!model || !shadowCamera || !draw
 #ifdef FUT_VITA
         || !node || !shadowEffect || !std::isfinite(node->worldBound.radius) || node->worldBound.radius<=0.0001f
@@ -415,6 +419,9 @@ void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
     cam.SetFrustum(f);                                // 0x00011960
     if (shadowTexture) {
         ni::NiRenderer* r = level.renderer;           // App->vf14() (AddRef; the original does not test it)
+#ifdef FUT_VITA
+        if (reuse) r = nullptr;
+#endif
         if (r) {
 #ifdef FUT_VITA
             if(!r->SetRenderTarget(shadowTexture.Get())){
@@ -450,6 +457,7 @@ void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
             r->SetAccumulator(saved);                 // 0x00153490
             r->SetRenderTarget(nullptr);              // vf3C(0): the back buffer
 #ifdef FUT_VITA
+            reuseShadowMask = tier == 1;
             static unsigned shadowReports=0;
             if(shadowReports++<12)
                 std::fprintf(stderr,"[shadow][character] silhouette=128x128 radius=%.3f pos=%.3f,%.3f,%.3f effects_suppressed=1\n",
@@ -511,6 +519,7 @@ void Character::RenderShadow(bool draw) {             // orig: 0x0003B960
         shadowRoom = room;                            // +0x780
     }
     if (parent) parent->AttachChild(node.Get(), true);   // vfA0(node, 1)
+#endif
 }
 
 bool MasterPropertyAccumulator::RegisterObject(ni::NiGeometry& geometry) {   // orig: 0x0003B080
@@ -564,7 +573,12 @@ void Character::BuildModel() {                        // orig: 0x0003DF70
             // (unreachable: the stream callback releases D+0x118; NiClone does not copy texture effects)
             envEffect = dynamic_cast<ni::NiTextureEffect*>(ni::Clone(cdef.envEffect.Get()).Get());
         } else {
-            envEffect = level.envTextureEffect;       // orig: S+0xE4 (0x00034250)
+#ifdef FUT_VITA
+            // The multiplicative newshade.tga sphere map is independent of
+            // the floor shadow. Keep room lights and other effects intact.
+            if(vita_shadow::characterSphereMap)
+#endif
+                envEffect = level.envTextureEffect;   // orig: S+0xE4 (0x00034250)
         }
         if (envEffect) {
             if (auto* m = dynamic_cast<ni::NiNode*>(model.Get())) envEffect->AttachAffectedNode(m);   // 0x001419B0
@@ -622,11 +636,9 @@ bool Character::Init() {                              // orig: 0x00038070
             node->controller = physic.Get();
         }
     }
+#ifndef FUT_VITA
     if (def->IsType(2)) {                             // orig: 0x000382D2: the projected shadow
         shadowEffect = new ni::NiTextureEffect;
-#ifdef FUT_VITA
-        shadowEffect->shadowCaster=node.Get();
-#endif
                // +0x5A0 = new(0x1A0) 0x00119F00 (an effect id)
         shadowTexture = ni::CreateRenderedTexture(128, 128, level.renderer);   // +0x5AC / +0x5A8 released first
         shadowEffect->sourceTextureObj = shadowTexture.Get();   // 0x00013D00 (+0x15C)
@@ -658,6 +670,7 @@ bool Character::Init() {                              // orig: 0x00038070
         f[5] = 10000.0f;                              // 0x461C4000
         shadowCamera->SetFrustum(f);                  // 0x00011960
     }
+#endif
     health4F8 = health;                               // orig: +0x4F8 = +0x4F4
     node->UpdateProperties();                         // 0x00101EA0
     node->UpdateEffects();                            // 0x00102190

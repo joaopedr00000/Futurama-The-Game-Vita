@@ -1,5 +1,30 @@
 ![Fry at his PC, launching Futurama: The Game Recomp](docs/header.png)
 
+# Futurama: The Game — PS Vita Beta 00.55
+
+**Experimental beta — playable from beginning to end, as reported by the
+maintainer. Further optimizations are coming soon.** This is not a stable
+release or a guarantee that every scene is free of bugs.
+
+Most of the game runs at **20–30 FPS**, with **drops below 20 FPS during
+intense fights and scenes with many NPCs**. I am already investigating these
+bottlenecks and plan to address them in upcoming updates. These are current
+maintainer-reported expectations, not a controlled benchmark of every level.
+The target remains 30 FPS at 960×544, with 60 Hz simulation and adaptive VSync.
+
+**[Download Beta 00.55 — Normal VPK](../../releases/tag/v00.55-beta)**
+Only the Normal build is distributed in this beta release; LAB builds are
+development tools and are not included.
+
+**[Installation and DATA layout](#installation-and-game-data)** ·
+**[Vita controls](#vita-controls)** · **[Technical notes](docs/VITA.md)**
+
+The sections below describing Windows/Linux and frame-perfect desktop
+validation belong to the original reconstructed game. Those validation claims
+do **not** apply to this experimental Vita backend.
+
+---
+
 # Futurama: The Game: The Recomp
 
 **Good news, everyone!** The 2003 Futurama game for the original Xbox now runs natively on Windows and Linux!
@@ -132,74 +157,148 @@ Have fun!
 - [igno2k](https://github.com/igno2k)
 
 
-## PS Vita — experimental native port
+## PS Vita — experimental beta
 
-**Development build 00.31. Latest measured gameplay on 00.30.** The game boots and reaches active gameplay on real PS Vita hardware, but performance and visual fidelity are not yet ready for a stable release.
+Native ARMv7-A / Cortex-A9 code built with VitaSDK, vitaGL/sceGxm and SDL3.
+No Xbox CPU emulator or virtual machine is used. Beta 00.55 includes CPU,
+animation, lighting and draw-submission optimizations, plus changes addressing
+Game Over input, save-dialog materials and flickering grates. Visual fixes and
+performance improvements still need confirmation across physical devices.
+Dynamic character shadows remain disabled.
 
-The Vita port compiles the reconstructed game logic directly to ARMv7-A / Cortex-A9, using VitaSDK, vitaGL/sceGxm and SDL3. There is no Xbox CPU emulator or virtual machine. The upstream desktop port's frame-perfect validation does **not** apply to the Vita backend.
+### Installation and game data
 
-### Current performance — Road to 30 FPS
+**The VPK does not include the original game, DATA, movies or music.
+You must own the original Xbox game and supply your own dump. PS2 files
+are not supported.** NTSC-U is recommended for this beta; the loader also
+supports PAL, but do not mix regional archives or executables.
 
-| Real-device gameplay metric | 00.21 | 00.22 | 00.23 |
-| --- | ---: | ---: | ---: |
-| Aggregate FPS | 10.04 | 10.67 | **10.61** |
-| Approx. elapsed time per frame | 99.6 ms | 93.7 ms | 94.3 ms |
-| Render phase, mean | 50.84 ms | 47.03 ms | 58.65 ms |
-| Main-thread audio service, mean | Not separately measured | 28.44 ms | **17.80 ms** |
-| Frames in gameplay-only windows | 478 | 724 | 869 |
+1. On a homebrew-enabled PS Vita, install
+   `Futurama-Vita-00.55-Normal.vpk` through VitaShell. Application ID:
+   `FUTU00001`.
+2. Ensure `ur0:data/libshacccg.suprx` is installed. Obtain the shader compiler
+   from your own console using the standard
+   [ShaRKBR33D](https://github.com/Rinnegatamante/ShaRKBR33D) procedure.
+3. Prepare the files from your own Xbox dump as described below. Copy the
+   **contents of the disc root**, including `default.xbe`, to
+   `ux0:data/futurama/game/`. Keep all filenames and subdirectories intact.
+4. If you prepared converted cutscenes, put their MP4 files directly in
+   `ux0:data/futurama/video/`, not inside `game/video/`.
+5. Launch Futurama. Updating the VPK does not require deleting DATA or saves.
+   Back up `ux0:data/futurama/saves/` before changing the installation.
 
-**Target:** 30 FPS at native 960×544 (33.33 ms per presented frame), with the original 60 Hz fixed simulation step retained.
+#### Extracting your own Xbox dump
 
-- Audio service cost decreased by approximately **37.4%** between 00.22 and 00.23, but aggregate FPS did not improve.
-- Rendering is the largest measured phase in the latest sample. These are CPU-side wall-clock timings, including possible GPU waits, not GPU utilization counters.
-- Results are from gameplay-only windows in the supplied hardware CSVs. Aggregate FPS is total frames divided by elapsed window time; phase means are frame-weighted. Routes and scene complexity were not controlled, so these are not matched A/B benchmarks.
-- Build 00.19 also recorded 16.77 FPS over a mixed lab session; a 28.82 FPS final segment could not be confirmed as active gameplay. Neither value establishes sustained gameplay at 30 FPS.
-- 00.25 lab hardware sample: 1,765 frames in gameplay-only windows, 10.29 FPS, 60.07 ms render, 17.80 ms audio service and 1.33 ms pilot mean. 00.27 device benchmark: 10,000 gameplay-only frames, **11.90 FPS**, 49.37 ms render, 15.19 ms audio, 12.94 ms update. Compared with 00.25: +15.7% aggregate FPS across unmatched routes. Workers processed 51.75 million draw vertices and 547,048 audio voice jobs/items; average pool join wait 0.30 ms/frame. Internal geometry and skin dispatch thresholds were not reached. 00.28 caches only ordinary draw constants and combines audio service lock acquisitions; hardware result pending.
+If you already have a complete extracted disc, copy that directory's contents;
+do not extract the game's internal `.img` archives.
 
-### Current implementation and known limitations
+For an Xbox XISO/XDVDFS `.iso`, use an Xbox-aware extractor such as
+[xdvdfs](https://github.com/antangelo/xdvdfs/releases). A generic ZIP extractor
+may not understand Xbox disc images. With `xdvdfs` on your computer:
 
-| Area | Current status |
+```sh
+xdvdfs unpack "Futurama.iso" "Futurama-extracted"
+```
+
+Check that `Futurama-extracted/default.xbe` exists, together with
+`sysNTSC.img` and **all** `FutNTSC*.img` files from your NTSC dump
+(or `sysPAL.img` and all `FutPAL*.img` for PAL). Copy everything in
+`Futurama-extracted/` into `ux0:data/futurama/game/`.
+Do not copy only the first archives: later levels require the remaining files.
+Do not rename a ZIP, a PS2 image or an internal `.img` to `game.iso`.
+
+Expected NTSC layout (archive numbers shown are examples, not a complete list):
+
+```text
+ux0:data/futurama/
+├── game/
+│   ├── default.xbe
+│   ├── sysNTSC.img
+│   ├── FutNTSC00.img
+│   ├── FutNTSC01.img
+│   ├── FutNTSC02.img
+│   ├── ...                 # every remaining archive from your dump
+│   ├── Video/              # original XMV files, if present in the dump
+│   └── ...                 # all other original files and subdirectories
+├── video/
+│   ├── 1-1-01-NTSC.mp4
+│   └── ...                 # converted cutscenes, if installed
+└── saves/                  # created/managed by the game; keep when updating
+```
+
+Avoid an extra wrapper such as `game/Futurama-extracted/default.xbe` or
+`futurama/futurama/game/`. The required path is
+**`ux0:data/futurama/game/default.xbe`**.
+If importing a legally obtained DATA archive, inspect its top-level folders
+before extracting: a `data/futurama/` tree belongs under `ux0:`, while a
+`futurama/` tree belongs under `ux0:data/`. The final layout must match above.
+No external DATA download URL is included in this repository.
+
+**Alternative:** the loader can read a supported Xbox XDVDFS image at
+`ux0:data/futurama/game.iso` without extracting it. Use either this or the
+extracted layout, not both: `game.iso` takes priority and an old image can hide
+updated extracted files.
+
+#### Cutscenes from your own dump
+
+Vita playback uses converted H.264/AAC MP4 files, not the original XMV files.
+On your computer, install Python 3 and FFmpeg/ffprobe with `libx264`, then run
+the included converter on your own extracted `Video` directory:
+
+```sh
+python tools/convert_vita_movies.py "Futurama-extracted/Video" "vita-video" --track 0
+```
+
+Copy the resulting `.mp4` files from `vita-video/` to
+`ux0:data/futurama/video/`, preserving their names. Track 0 is English;
+other PAL language tracks are described by `--help`. NTSC and PAL filenames
+must match the source region. If your FFmpeg build cannot decode the original
+XMV files, conversion will fail; check the error instead of renaming XMV to MP4.
+To explicitly disable cutscenes, create an empty file named
+`ux0:data/futurama/no_movies`. Remove it to enable playback again.
+
+### Vita controls
+
+| Input | Action |
 | --- | --- |
-| Graphics | Native 960×544 output, logical 848×480 widescreen canvas, no MSAA; VSync off by default. |
-| CPU | Native ARM code, C/NEON vertex packing and skinning, dynamically shared packing work; toolchain-checked LTO. |
-| Core scheduling | Runtime fourth-core execution probe and separate audio/packing affinities. Fourth-core access observed; CapUnlocker plugin identity and per-title utilization are not verified. |
-| Clocks | 500 MHz CPU / 222 MHz GPU observed in 00.21 boot log, user-controlled. |
-| Memory | SFO requests 365 MiB; optional DMR +16 MiB request failed with `0x8080201C` in the supplied boot log. 381 MiB RAM and 112 MiB VMEM are targets, not verified allocations. |
-| Audio | 48 kHz output, fewer redundant DirectSound updates and shorter mixer critical sections. Audio fidelity and remaining contention need testing. Xbox DSP/reverb interpretation is omitted on Vita. |
-| Visual fidelity | Box/shadow artifacts reported in 00.21. 00.22 restored conservative GL defaults and stencil handling; fix not yet confirmed on hardware. Original shader fidelity remains incomplete. |
-| Gameplay | Active gameplay reached; full campaign, all levels and stable 30 FPS are not verified. |
-| Lab AI | 00.25 adds A* routing, failed-edge penalties, reactive combat and experimental gap jumps. No complete autonomous playthrough demonstrated. |
+| Left stick | Move; walker aiming uses its own control scheme |
+| Right stick | Camera / manual aim |
+| X | Confirm in menus; skip cutscenes |
+| L | Original left trigger |
+| R (hold) | Fry's lock-on in third person with a firearm |
+| Release R, press again quickly | Cycle available targets |
+| D-Pad Up | First-person aim |
+| D-Pad Left / Right | Previous / next weapon |
+| START | Pause |
 
-### Installation and testing
+Face buttons otherwise follow the original Xbox mapping: A → X, B → Circle,
+X → Square, Y → Triangle. Lock-on is disabled with the hammer; the walker does
+not use Fry's on-foot lock-on. If R was held during a level load, release and
+press it again after loading. The invert-Y option affects third-person camera
+orbit, not first-person aim.
 
-1. Use your own original Xbox NTSC-U or PAL copy. No game data is bundled.
-2. Download the experimental game package from [GitHub Actions](../../actions/workflows/vita.yml), or the separate lab package for automated testing. These are development builds, not stable releases.
-3. Install the VPK and the required vitaGL shader compiler module (`libshacccg.suprx` obtained from your own console).
-4. Place extracted original game files in `ux0:data/futurama/game/`, including `default.xbe` and the original directory structure. Alternatively use `ux0:data/futurama/game.iso`.
-5. Optional converted H.264/AAC movies go in `ux0:data/futurama/video/`. See [Vita documentation](docs/VITA.md) for conversion, dependencies and build commands.
+### Known limitations, diagnostics and next steps
 
-### Diagnostics and automated testing
-
-- Game logs: `ux0:data/futurama/boot_0031.log` and `perf_0031.csv`.
-- Lab controls during play (00.31) — R jumps to the next installed level. L grants Fry compatible weapons from the current level and refills their ammo. Both work with the pilot running or stopped. Normal game controls are unchanged.
-- Lab logs: `lab_boot_0031.log`, `lab_trace_0031.csv`, `lab_decisions_0031.log`, `lab_pickups_0031.log` and `perf_0031.csv` in the same directory.
-- Old recognized diagnostic files are removed automatically at startup. Create an empty `keep_logs` file to retain older versions; copy current-session logs before restarting because same-version files are overwritten.
-- The separate lab VPK defaults to campaign mode without forced level skips. The optional `lab_survey` marker enables coverage-oriented testing. Neither mode certifies a completed campaign.
-- Report issues with the build version, gameplay location, FPS CSV, boot log and screenshots of visual defects.
-
-### Development priorities
-
-- Reduce render submission and geometry overhead without sacrificing native resolution or visual fidelity.
-- Continue profiling audio, lock contention and simulation costs.
-- Validate shadows, materials, collisions, saves, audio and all levels on actual hardware.
-- Improve autonomous campaign testing and establish repeatable gameplay benchmarks before claiming stable 30 FPS.
+- Experimental, but the campaign is playable from start to finish according
+  to the maintainer's testing. Bugs may remain.
+- Most gameplay is around 20–30 FPS. NPC-heavy scenes and intense fights can
+  fall below 20 FPS. Stable 30 FPS is **not** promised.
+- I am investigating CPU/render bottlenecks and working on further
+  optimizations for upcoming updates.
+- Keep saves and existing valid DATA when updating. The Normal beta does
+  not include LAB shortcuts or an automated player.
+- For bug reports, include the location, reproduction steps, screenshot if
+  relevant, and `ux0:data/futurama/boot_0055.log` plus `perf_0055.csv`.
+  Copy logs before relaunching; files for the same build are overwritten.
+- Build checks passed: eight host regression suites, additional sanitizer
+  checks, ARM/NEON + LTO compilation, and VPK metadata/CRC validation.
+  These checks do not certify visual correctness or FPS on every Vita.
 
 ### Technical documentation and credits
 
-See [docs/VITA.md](docs/VITA.md) for the historical build-by-build changelog, architecture and technical limitations.
-
-Vita adaptation: [joaopedr00000](https://github.com/joaopedr00000). Original reconstructed game: [hiburn8/Futurama-The-Game-The-Recomp](https://github.com/hiburn8/Futurama-The-Game-The-Recomp) and its contributors. Thanks to [VitaSDK](https://github.com/vitasdk), [vitaGL](https://github.com/Rinnegatamante/vitaGL), SDL3 and the Vita homebrew community. No ownership of the original game assets is claimed.
-
-00.29: exact audio pitch/HRIR and sample address caches, active mix-slot iteration, bounded mixer handoff, two-way exact mesh cache.
-
-00.30 measured 21.12 FPS over 1,584 gameplay frames, including 10.39 FPS in windows with at least 500 draws per frame. The 00.31 hardware benchmark is pending.
+See [docs/VITA.md](docs/VITA.md) for the historical changelog and diagnostics.
+Vita adaptation: [joaopedr00000](https://github.com/joaopedr00000).
+Original reconstructed game:
+[hiburn8/Futurama-The-Game-The-Recomp](https://github.com/hiburn8/Futurama-The-Game-The-Recomp)
+and its contributors. Thanks to VitaSDK, vitaGL, SDL3 and the Vita homebrew
+community. No ownership of the original game assets is claimed.

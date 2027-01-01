@@ -50,6 +50,10 @@ void CopyNET(const NiObjectNET& s, NiObjectNET& d, CloneMap& m) {   // orig: 0x0
 
 void CopyAV(const NiAVObject& s, NiAVObject& d, CloneMap& m) {   // orig: 0x00102320
     CopyNET(s, d, m);
+#ifdef FUT_VITA
+    d.shadowMesh = s.shadowMesh;
+    d.fixedLightingProp = s.fixedLightingProp;
+#endif
     d.flags = s.flags;
     d.local = s.local;                                // 0x40 bytes: rotate, translate, scale
     for (const auto& p : s.properties) {              // orig: 0x001022A0: same order, shared unless cloned

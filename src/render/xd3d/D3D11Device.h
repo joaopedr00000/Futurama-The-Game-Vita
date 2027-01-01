@@ -50,6 +50,11 @@ public:
     double RenderScale() const;
     u32 draws() const { return draws_; }
 #ifdef FUT_VITA
+    void FinishDraws() override;
+    void BeforeWrite(Resource*) override;
+    int DrawThread() const;
+    u32 QueuedDraws() const;
+    u64 DrawWaitUs() const;
     void LogResources() const;
     void ApplyBenchmarkProfile();
     void SetRenderTarget(Resource* color, Resource* depth) override;
@@ -66,6 +71,9 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     u32 draws_ = 0;
+#ifdef FUT_VITA
+    void SubmitDraw(const struct VitaDrawPacket&,bool threaded,const struct FlatBatch* merged=nullptr);
+#endif
     void Draw(u32 primitive, const u16* list, u32 count, u32 start);
 };
 

@@ -1,6 +1,10 @@
 // NiXBoxLightManager; see NiXBoxLightManager.h. x87 arithmetic in the original's order (double = the extended
 // register, F() = a float store).
 #include "render/nixbox/NiXBoxLightManager.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#include <algorithm>
+#endif
 
 #include <cmath>
 #include <cfloat>
@@ -31,6 +35,14 @@ void NiXBoxLightManager::BeginScene() {               // orig: 0x0015BA20
     for (const auto& l : enabled_) d3d_.LightEnable(l->effectId, false);
     enabled_.clear();
     lastEffects_ = nullptr;
+#ifdef FUT_VITA
+    // A null first effect state would otherwise reuse the previous camera's
+    // ambient. Reset at the same time as the active light list.
+    if(lastAmbient_!=0xFF000000u){
+        lastAmbient_=0xFF000000u;
+        state_.SetDeferred(RS_AMBIENT,lastAmbient_,0x1000);
+    }
+#endif
 }
 
 void NiXBoxLightManager::LightingOff() {
@@ -54,6 +66,15 @@ void NiXBoxLightManager::SetState(const ni::NiDynamicEffectState* effects, const
             return;
         }
         lightsUsed_ = false;
+#ifdef FUT_VITA
+        // Emission-only draws must not inherit ambient/diffuse vertex
+        // sources from a preceding SOURCE_AMB_DIFF draw.
+        if(lastSource_==2){
+            state_.SetDeferred(RS_AMBIENTMATERIALSOURCE,0,0x1000);
+            state_.SetDeferred(RS_DIFFUSEMATERIALSOURCE,0,0x1000);
+            lastSource_=0;
+        }
+#endif
         if (lastSource_ == 1) {
             state_.SetDeferred(RS_EMISSIVEMATERIALSOURCE, 0, 0x1000);
             lastSource_ = 0;
@@ -81,6 +102,12 @@ void NiXBoxLightManager::SetState(const ni::NiDynamicEffectState* effects, const
         state_.SetDeferred(RS_LIGHTING, 1, 0x1200);
         lightingOn_ = true;
     }
+#ifdef FUT_VITA
+    // The packet uses the painted diffuse colour for world instances.
+    // Leave the last room's light bindings in place for its next mesh.
+    if(vita_perf::worldPass&&vita_perf::modelLighting&&
+       !(state_.rs[RS_ALPHABLENDENABLE][0]&&state_.rs[RS_DESTBLEND][0]==1))return;
+#endif
     if (effects == lastEffects_ && lightsUsed_ == lastLightsUsed_) return;
     SetLights(effects);
     lastEffects_ = effects;
@@ -118,6 +145,11 @@ void NiXBoxLightManager::SetLights(const ni::NiDynamicEffectState* effects) {   
             enabled_.insert(enabled_.begin(), l);     // (0x0015B9A0: linked at the head)
         }
     }
+#ifdef FUT_VITA
+    // A full white object light plus a small ambient contribution used
+    // to wrap a channel through zero and produce a near-black surface.
+    for(auto& c:amb)c=std::clamp(c,0.f,1.f);
+#endif
     // FLD acc; FMUL 255.0f [0x002A1564]; _ftol; the low byte only (no clamp)
     const u32 argb = 0xFF000000u | ((Ftol(double(amb[0]) * 255.0f) & 0xFF) << 16) |
                      ((Ftol(double(amb[1]) * 255.0f) & 0xFF) << 8) | (Ftol(double(amb[2]) * 255.0f) & 0xFF);

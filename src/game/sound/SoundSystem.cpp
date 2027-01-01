@@ -1,6 +1,7 @@
 // The game's sound layer; see SoundSystem.h. Floating point follows the original instruction by instruction
 // (NiMath.h): x87 values are `double`, F() marks every store to a float, _ftol truncates toward zero.
 #include "game/sound/SoundSystem.h"
+#include "audio/Wav.h"
 #include "platform/vita/Diagnostics.h"
 
 #include <algorithm>
@@ -104,6 +105,24 @@ bool Sample::ParseRiff(const u8* file, u32 size, bool stream) {   // orig: 0x000
     return true;
 }
 
+#ifdef FUT_VITA
+void Sample::Predecode(){
+    const u16 channels=U16(&pcmFormat[2]);
+    if(!channels||channels>2||!sampleRate||bytes%(36*channels)||
+       bytes/(36*channels)*64>sampleRate)return;
+    std::vector<s16> decoded;
+    if(!audio::DecodeData(0x69,channels,4,data,decoded)||decoded.empty())return;
+    decodedFormat=pcmFormat;
+    const u16 tag=1,align=2*channels,bits=16;
+    const u32 rate=sampleRate*align;
+    std::memcpy(decodedFormat.data(),&tag,2);
+    std::memcpy(decodedFormat.data()+8,&rate,4);
+    std::memcpy(decodedFormat.data()+12,&align,2);
+    std::memcpy(decodedFormat.data()+14,&bits,2);
+    decodedFormat[16]=decodedFormat[17]=0;
+    pcm=std::move(decoded);
+}
+#endif
 f32 Sample::Duration() const {                        // orig: 0x000CB320
     const u32 ch = U16(&pcmFormat[2]);
     const u32 bits = U16(&pcmFormat[14]);
@@ -237,6 +256,11 @@ void Voice::CreateBufferObject() {                    // orig: 0x000CC1E0
         // overrun by Refill in the original: kept at ten packets, L)
         packets.assign(std::max<size_t>(sample.bytes, size_t(packetSize) * 10), u8(0));
         reader = !sample.file.empty();
+#ifdef FUT_VITA
+    } else if(!sample.pcm.empty()){
+        buffer=b->CreateBuffer((use3D?0x60010u:0u)|0x100u,sample.decodedFormat);
+        b->SetBufferData(buffer,reinterpret_cast<const u8*>(sample.pcm.data()),u32(sample.pcm.size()*2));
+#endif
     } else {
         buffer = b->CreateBuffer((use3D ? 0x60010u : 0u) | 0x100u,
                                  sample.adpcm ? sample.adpcmFormat : sample.pcmFormat);
@@ -342,9 +366,20 @@ void Voice::Update() {                                // orig: 0x000CC670
         db = Ftol((1.0 - vol) * -1000.0);
     }
     const s32 freq = Ftol(double(static_cast<s32>(sample.sampleRate)) * pitch);
+#ifdef FUT_VITA
+    // A newly acquired buffer needs a full setup even after pause/resume.
+    // Positions and fades above still run on every simulation tick.
+    const bool initial=pending||!sentParams;
+    if(initial||sentFrequency!=freq)b->SetFrequency(target(),static_cast<u32>(freq));
+    if(initial||sentVolume!=db)b->SetVolume(target(),db);
+    const bool updatePan=initial||sentVolume!=db||sentPan!=pan;
+    sentFrequency=freq;sentVolume=db;sentPan=pan;sentParams=true;
+    if(!is3D&&updatePan){
+#else
     b->SetFrequency(target(), static_cast<u32>(freq));
     b->SetVolume(target(), db);
     if (!is3D) {                                      // pan scales the attenuation of the two front bins
+#endif
         f32 l = F(double(pan) + 1.0);
         double r = 1.0 - double(pan);
         if (l > 1.0f) l = 1.0f;
@@ -352,7 +387,11 @@ void Voice::Update() {                                // orig: 0x000CC670
         const double dbf = db;
         const MixBin bins[2] = {{0, Ftol(double(l) * dbf)}, {1, Ftol(dbf * r)}};
         b->SetMixBins(target(), bins, 2);
+#ifdef FUT_VITA
+    } else if(is3D&&initial) {
+#else
     } else {
+#endif
         std::array<s32, 9> i3dl2{};
         i3dl2[2] = -600;                              // lRoom
         b->SetI3DL2Source(buffer, i3dl2, 1);          // (on +0xA4 also for a stream, where it is NULL: literal)

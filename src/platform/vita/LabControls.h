@@ -16,11 +16,31 @@ struct LabButton {
     }
 };
 struct NextLevelButton : LabButton {
-    const char* Poll(bool pressed,bool ready,const std::vector<std::string>& levels,const std::string& current){
+    const char* Poll(bool pressed,bool ready,const std::vector<std::string>& levels,const std::string& current,bool wrap=false){
         if(!Press(pressed,ready))return nullptr;
         for(size_t i=0;i+1<levels.size();++i)
             if(levels[i]==current)return levels[i+1].c_str();
+        if(wrap&&levels.size()>1&&levels.back()==current)return levels.front().c_str();
         return nullptr;
+    }
+};
+struct ManualControls {
+    NextLevelButton next;
+    LabButton weapons;
+    struct Action { const char* level; bool grant; };
+    Action Poll(input::GamepadState& pad,bool playing,bool ready,
+                const std::vector<std::string>& levels,const std::string& current){
+        const bool left=pad.analog[6]!=0,right=pad.analog[7]!=0;
+        const bool eligible=playing&&ready&&!(pad.buttons&48);
+        const char* target=next.Poll(right,eligible,levels,current,true);
+        const bool grant=weapons.Press(left,eligible&&!right);
+        // Consume raw shoulder edges even during a chord or a load. Releasing
+        // Select before R must not skip a level at the end of a shot.
+        if(playing){
+            if((pad.buttons&32)&&(left||right))pad.buttons&=~32u;
+            else pad.analog[6]=pad.analog[7]=0;
+        }
+        return {target,grant};
     }
 };
 struct Stick { float x=0,y=0; };

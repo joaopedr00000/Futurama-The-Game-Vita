@@ -6,6 +6,8 @@ static_assert(fut::vita_lab::FailedEdgePenalty(99)==100.f);
 #include "platform/vita/LogRetention.h"
 // Standalone host checks for the Vita branches, no game data or SDK required.
 #include "platform/sdl/VitaMix.h"
+#include "platform/vita/CameraInput.h"
+#include "engine/ni/NiMath.h"
 #include "platform/vita/LabControls.h"
 #include "platform/vita/LabPickup.h"
 #include "render/xd3d/VitaSwizzleBC.h"
@@ -39,9 +41,42 @@ static void Audio() {
     assert(samples[2] == -0x800000 && samples[3] == -0x800000);
     assert(samples[4] == 0x7fffff && samples[5] == 0x7fffff);
     assert(samples[6] == 0 && samples.back() == 12345);
+    platform::StereoLimiter limiter;
+    assert(limiter.Push(bins,samples.data()));
+    for(unsigned i=0;i<64;++i)assert(samples[i]==0);
+    bins={};
+    bins[0][0]=123456;
+    assert(!limiter.Push(bins,samples.data()));
+    assert(samples[2]<0&&samples[4]>0&&samples[4]<=0x7fffff);
+    for(unsigned i=0;i<150;++i)limiter.Push(bins,samples.data());
+    assert(samples[0]==123456&&samples[1]==0);
 }
 
 static void Geometry() {
+    vita_input::DeathScreen death{100};
+    unsigned long long elapsed=0;
+    for(unsigned frame=1;frame<=91;++frame){
+        for(unsigned step=0;step<2;++step)
+            assert(death.Accept(1,step==0,false)==(step==0));
+        elapsed+=death.FrameTicks(100+frame*33333);
+    }
+    assert(elapsed>3000000&&death.Accept(1,false,true));
+    assert(!death.Accept(0,true,false)&&!death.Accept(2,true,true));
+    vita_input::LoadTrigger trigger;
+    vita_input::LockStats locks;
+    locks.Observe(false,true,true);
+    locks.Observe(true,false,false);
+    locks.Observe(true,true,false);
+    locks.Observe(true,true,true);
+    assert(locks.held==4&&locks.character==1&&locks.object==1);
+    assert(!trigger.Filter(true,true)&&!trigger.Filter(true,false));
+    assert(!trigger.Filter(false,false)&&trigger.Filter(true,false));
+    for(bool inverse:{false,true}){
+        const float pitch=vita_input::Pitch(0.2f,true,inverse);
+        assert(ni::MakeZRotation(pitch).m[1][0]>0);
+        assert(ni::MakeZRotation(vita_input::Pitch(-0.2f,true,inverse)).m[1][0]<0);
+        assert(vita_input::Pitch(.5f,false,inverse)==(inverse?-.5f:.5f));
+    }
     using render::nixbox::VitaTriangles;
     std::vector<u16> out;
     const u16 strips[]={0,1,2,3,4, 5,6,7,8};
@@ -75,6 +110,16 @@ static void Graphics() {
     assert(ScreenCanvas::StretchPixelX(-.5f,848)==-.5f);
     assert(ScreenCanvas::StretchPixelX(639.5f,848)==847.5f);
     assert(ScreenCanvas::StretchPixelX(255.5f,848)==338.7f);
+    for(unsigned i=0;i<100;++i){
+        auto* vb=d.CreateVertexBuffer2(65536);
+        auto* ib=d.CreateIndexBuffer2(2048);
+        d.SetStreamSource(0,vb,32);d.SetIndices(ib,3);
+        d.AddRef(vb);d.Release(vb);
+        assert(vb->data.size()==65536&&d.streamSource==vb);
+        d.Release(ib);d.Release(vb);
+        assert(!d.indexData&&!d.indices&&!d.streamSource);
+        assert(!ib->data.capacity()&&!vb->data.capacity());
+    }
 
     for (u32 fmt : {0xC, 0xE, 0xF, 0x24}) {
         Resource* t = d.CreateTexture2(64, 32, 3, 0, fmt);
@@ -146,6 +191,52 @@ static void LabControls(){
     assert(next.Poll(true,true,levels,levels[1])==levels[2]);
     next.Poll(false,true,levels,levels[2]);
     assert(!next.Poll(true,true,levels,levels[2]));
+    ManualControls human;
+    input::GamepadState physical{};
+    auto poll=[&](bool l,bool r,unsigned buttons,bool playing,bool ready,unsigned current){
+        physical.buttons=buttons;physical.analog[6]=l?255:0;physical.analog[7]=r?255:0;
+        return human.Poll(physical,playing,ready,levels,levels[current]);
+    };
+    assert(poll(false,true,0,true,true,0).level==levels[1]);
+    assert(!physical.analog[7]);
+    assert(!poll(false,true,0,false,false,1).level);
+    assert(!poll(false,true,0,true,true,1).level);
+    poll(false,false,0,true,true,1);
+    assert(!poll(false,true,32,true,true,1).level&&physical.analog[7]==255&&!physical.buttons);
+    assert(!poll(false,true,0,true,true,1).level);
+    poll(false,false,0,true,true,1);
+    assert(poll(true,false,0,true,true,1).grant&&!physical.analog[6]);
+    assert(!poll(true,false,0,true,true,1).grant);
+    poll(false,false,0,true,true,1);
+    assert(!poll(true,false,32,true,true,1).grant&&physical.analog[6]==255);
+    assert(!poll(true,false,0,true,true,1).grant);
+    poll(false,false,0,true,true,2);
+    auto both=poll(true,true,0,true,true,2);
+    assert(!both.grant&&both.level==levels.front());
+    poll(false,false,0,false,false,0);
+    assert(!poll(false,true,0,true,false,0).level);
+    assert(!poll(false,true,0,true,true,0).level);
+    // One tour of the retail campaign, with held R through each load.
+    std::vector<std::string> campaign;
+    unsigned chapter=0;
+    for(unsigned count:{7u,6u,6u,1u,3u}){
+        ++chapter;
+        for(unsigned i=1;i<=count;++i)
+            campaign.push_back("Level"+std::to_string(chapter)+"-"+std::to_string(i));
+    }
+    assert(campaign.size()==23);
+    for(size_t i=0;i<campaign.size();++i){
+        const auto& current=campaign[i];
+        const auto& dest=campaign[(i+1)%campaign.size()];
+        physical={};
+        human.Poll(physical,true,true,campaign,current);
+        physical.analog[7]=255;
+        auto jump=human.Poll(physical,true,true,campaign,current);
+        assert(jump.level&&jump.level==dest&&!jump.grant);
+        physical.analog[7]=255;
+        assert(!human.Poll(physical,false,false,campaign,dest).level);
+        assert(!human.Poll(physical,true,true,campaign,dest).level);
+    }
     auto a=CameraStick(1,0,1,0,0,1,1);
     assert(a.x==0 && a.y==1);
     auto b=CameraStick(0,1,1,0,0.6f,0.8f,0.7f);

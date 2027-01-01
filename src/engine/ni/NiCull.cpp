@@ -7,6 +7,10 @@
 #include "engine/ni/NiRenderer.h"
 #include "engine/ni/NiStream.h"
 #include "platform/vita/Diagnostics.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#include "platform/vita/CharacterShadow.h"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -139,6 +143,7 @@ void NiCamera::SetFrustum(const f32 f[6]) {           // orig: 0x00011960
 
 // ---- the pass (4) ----------------------------------------------------------------------------------------------
 NiCullPass::NiCullPass(const NiCamera& cam) : camera(cam) {
+    planes.reserve(12);
     for (const NiPlane& p : cam.frustumPlanes) planes.push_back(&p);
 }
 
@@ -151,10 +156,29 @@ int PlaneSide(const NiBound& b, const NiPlane& p) {   // orig: 0x0014D170
 }
 
 bool NiCullPass::OutsideFrustum(const NiAVObject& o) {   // orig: 0x00101A40
+#ifdef FUT_VITA
+    // Try the last separating plane first. Never reuse its old distance:
+    // both the camera and animated bounds may have moved.
+    const unsigned previous=o.rejectPlane;
+    if(previous<6&&!passed[previous]){
+        const int side=PlaneSide(o.worldBound,*planes[previous]);
+        if(side==2)return true;
+        if(side==1){passed[previous]=true;--active;}
+    }
+    o.rejectPlane=255;
+#endif
     for (s32 i = static_cast<s32>(planes.size()) - 1; i >= 0; --i) {   // from the top of the stack down
+        if (!active) break;
+#ifdef FUT_VITA
+        if(unsigned(i)==previous)continue;
+#endif
         if (passed[static_cast<size_t>(i)]) continue;
         switch (PlaneSide(o.worldBound, *planes[static_cast<size_t>(i)])) {
-        case 2: return true;
+        case 2:
+#ifdef FUT_VITA
+            if(i<6)o.rejectPlane=u8(i);
+#endif
+            return true;
         case 1:
             passed[static_cast<size_t>(i)] = true;
             --active;
@@ -168,6 +192,41 @@ bool NiCullPass::OutsideFrustum(const NiAVObject& o) {   // orig: 0x00101A40
 void NiCullPass::Cull(NiAVObject* o) {
 #ifdef FUT_VITA
     if(vita_diag::drawAudit)++vita_diag::cullVisited;
+    // QDOutline is a separate inverted shell, independent of NiOutline.
+    if(o->name=="QDOutline"){
+        bool skip=vita_perf::portraitPass||vita_perf::SkipOutline(o->worldBound,camera.world.translate);
+        for(auto* p=o->parent;p;p=p->parent){
+            if(vita_perf::MissileNode(p->name)){
+                ++vita_perf::missileShells;
+                skip=true;
+                break;
+            }
+            if(!skip)skip=p->fixedLightingProp||vita_shadow::Owl(p->name)||vita_shadow::Trap(p->name);
+            if(!skip&&p->gameObjectRoot&&vita_perf::ReduceCrowdShell(o->worldBound,p)){
+                ++vita_perf::crowdShells;
+                skip=true;
+            }
+        }
+        if(skip){
+            ++vita_perf::outlineSkipped;
+            o->OnNotDrawn();
+            return;
+        }
+    }
+    if(o->shadowMesh){
+        ++vita_perf::shadowCulled;
+        ++vita_perf::hiddenShadowMeshes;
+        o->OnNotDrawn();
+        return;
+    }
+    // Both glow groups have independent visibility tracks. Suppress their
+    // display after animation without changing the model or collision tree.
+    if(vita_perf::hoverStage && o->name.size()==11 &&
+       (o->name=="hover_glow1" || o->name=="hover_glow2")){
+        ++vita_perf::hiddenHoverGroups;
+        o->OnNotDrawn();
+        return;
+    }
 #endif                // orig: 0x00101AC0
     if (o->flags & kNiAVHidden) {                     // AppCulled
         #ifdef FUT_VITA
@@ -222,6 +281,9 @@ void VisitForCulling(NiCamera& camera, NiAVObject* scene) {   // orig: NiCamera:
             NiScreenPolygon* p = camera.screenPolygonList[i].Get();
             if (!p || !p->strip || !p->drawOnce) continue;
             NiPointer<NiScreenPolygon> keep(p);
+#ifdef FUT_VITA
+            vita_perf::FlagScope lines(vita_perf::ink,vita_perf::portraitPass);
+#endif
             r->DrawScreenPolygon(*p);
             camera.screenPolygonList[i] = nullptr;
         }

@@ -1,6 +1,9 @@
 // Character per-step update and animation control; see Character.h and docs/analysis/character_update.md (section
 // numbers below). Every x87 sequence follows the disassembly: D(..) intermediates are doubles, F() = an FSTP.
 #include "game/object/Character.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 
 #include "core/CrtRand.h"
 #include "core/CrtString.h"
@@ -242,6 +245,11 @@ void GameObject::UpdateAmbientLight() {               // orig: 0x00096AA0
     if (!ambientLight) return;                        // +0x30
     ambientLight->ambient = AmbientStep(ambientLight->ambient, g_frameStep, level.globalAmbient);   // 0x000C0410
     ++ambientLight->revision;
+#ifdef FUT_VITA
+    // At full brightness the only hit-dependent output is 0.95*1+0.05
+    // (exactly 1 with the original constants). No surface value is used.
+    if(ambientLight->dimmer==1.f&&!ambientLight->controller&&ambientLight->properties.empty())return;
+#endif
     const NiPoint3& w = node->world.translate;        // +0x2C +0xA0
     const NiPoint3 start{w.x, F(double(w.y) + 2.0f), w.z};   // [0x00293B20]
     f32 dist = 30.0f;                                 // 0x41F00000
@@ -1171,6 +1179,12 @@ void Character::HitSweep(const char* name, f32 a, f32 b, u32 n, bool box) {   //
         }
     }                                                 // (the weapon path joins at 0x0003C318)
     hitTip = T;                                       // +0x5D8
+#ifdef FUT_VITA
+    if(pl&&(n&1)){
+        ++vita_perf::meleeSweeps;
+        if(pl->weapon&&!T.x&&!T.y&&!T.z)++vita_perf::zeroTips;
+    }
+#endif
     hitRadius = a;                                    // +0x5E4
     b5D0 = 1;
     f5D4 = 0.0f;
@@ -1196,12 +1210,13 @@ void Character::HitSweep(const char* name, f32 a, f32 b, u32 n, bool box) {   //
     }
     f32 s = 0.0f;
     if (0.0f < len || 0.0f == len) {                  // FLD 0.0; FCOMP len; TEST AH,0x41; JP skips (> / NaN)
+        const double radiusScale=len==0.f?0.:(double(a)*.5)/len;
         for (;;) {
             const NiPoint3 o{F(double(v.x) * s), F(double(v.y) * s), F(double(v.z) * s)};
             const NiPoint3 c = CharacterPoint();      // vf78 (again per sphere)
             const NiPoint3 S{F(double(o.x) + c.x), F(double(o.y) + c.y), F(double(o.z) + c.z)};
             f32 r = a;                                // len == 0 (TEST AH,0x44; JP computes otherwise)
-            if (!(len == 0.0f)) r = F(((double(a) * 0.5f) / len) * s);
+            if (len!=0.f) r = F(radiusScale*s);
             if (box) {
                 NotPorted("Character::HitSweep: the box query Physic vf06 (0x000AEBA0)");
                 break;
@@ -1222,6 +1237,9 @@ void Character::HitSweep(const char* name, f32 a, f32 b, u32 n, bool box) {   //
                     const bool isChar = w->def->IsType(1);
                     if (isChar && static_cast<Character*>(w)->IsDead()) continue;   // vfA8
                     if (!(n & 1) && w->def->IsType(0x40)) continue;
+#ifdef FUT_VITA
+                    if(pl&&w->def->IsType(0x40))++vita_perf::propHits;
+#endif
                     const NiPoint3 me = GetWorldPosition(), wp = w->GetWorldPosition();   // vf34 (this first)
                     const double dz = double(wp.z) - me.z;
                     const NiPoint3 d{F(double(wp.x) - me.x), F(double(wp.y) - me.y), F(dz)};
@@ -1593,7 +1611,14 @@ void Character::PrepareRender() {                     // orig: 0x00039890
             if (o->def->IsType(0x8000) && !o->PostUpdate()) delete o;   // vf0C; vf00(1)
             o = next;
         }
-    } else if (culled || IsIdling()) {                // orig: 0x00039B39 (vfA0); only the node itself
+    } else if (culled || IsIdling()
+#ifdef FUT_VITA
+               // Respect the original pose LOD between full updates. Never
+               // defer physics-driven poses, deaths, players or nearby NPCs.
+               || (vita_perf::budget.tier>=2&&!def->IsType(2)&&!IsDead()&&
+                   cameraDistance>55.f&&(!physic||!physic->IsActive()))
+#endif
+               ) {                                    // 0x00039B39: only the node itself
         node->UpdateWorldData();                      // orig: vf9C
         node->UpdateWorldBound();                     // orig: vf98
     } else {

@@ -144,7 +144,11 @@ void NiDynamicEffectState::Add(NiDynamicEffect* e) {   // orig: 0x0014D480
     if (!t) return;
     switch (t->textureType) {                         // +0x168
     case 0: InsertById(projectedLights, t); break;
+#ifdef FUT_VITA
+    case 1: return; // Never propagate projectors, including ones loaded from a scene.
+#else
     case 1: InsertById(projectedShadows, t); break;
+#endif
     case 2: environmentMap = t; break;
     case 3: fogMap = t; break;
     default: break;                                   // (other types: only the flag)
@@ -242,26 +246,6 @@ void NiGeometry::PushEffects(NiDynamicEffectState* state) {   // orig: 0x00144CB
         effectState = nullptr;
         return;
     }
-#ifdef FUT_VITA
-    // Room effect propagation can include the character after reattachment.
-    // The original detaches the caster while updating the room specifically
-    // to exclude its own projector. Preserve that exclusion on later pushes.
-    auto ownShadow=[this](const auto& effect){
-        if(!effect.Get()||!effect->shadowCaster)return false;
-        for(const NiAVObject* p=this;p;p=p->parent)if(p==effect->shadowCaster)return true;
-        return false;
-    };
-    NiPointer<NiDynamicEffectState> filtered;
-    if(std::any_of(state->projectedShadows.begin(),state->projectedShadows.end(),ownShadow)){
-        filtered=new NiDynamicEffectState(*state);
-        auto& shadows=filtered->projectedShadows;
-        shadows.erase(std::remove_if(shadows.begin(),shadows.end(),ownShadow),shadows.end());
-        filtered->anyTextureEffect=!shadows.empty()||!filtered->projectedLights.empty()||filtered->environmentMap.Get()||filtered->fogMap.Get();
-        state=filtered.Get();
-        static unsigned reports=0;
-        if(reports++<12)std::fprintf(stderr,"[shadow][self projection excluded] geometry effect state\n");
-    }
-#endif
     NiDynamicEffectState* cache = g_effectCache.Get();
     if (state->Equals(cache)) {                       // (0x0014D380 of the cache: the same effects)
         if (effectState.Get() != cache) effectState = cache;

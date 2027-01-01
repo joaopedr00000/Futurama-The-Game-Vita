@@ -164,25 +164,54 @@ void LightManager::Update(const LevelData& level, f32 frameTime) {   // orig: 0x
         UpdateNodeAt(s, 0.0f);                        // orig: NiAVObject::Update(0, 1) 0x001018D0
         ++n;
     }
+#ifdef FUT_VITA
+    sorted.clear();
+    playerSources.clear();
+    objectSources.clear();
+#else
     std::vector<LMSource*> sorted;                    // new(4n)
+#endif
     sorted.reserve(n);
     const ni::NiCamera* cam = level.camera ? level.camera->sceneCamera.Get() : nullptr;   // (S+0x8C)->+0x30
     for (LMSource* s = firstSource; s; s = s->next)
         if (cam && !(Score(*s, *cam) < 0.0f)) sorted.push_back(s);   // FCOMP 0; TEST AH,5; JNP (NaN kept)
     if (!sorted.empty()) crt::Qsort(sorted.data(), sorted.size(), sizeof(LMSource*), CompareScore);   // 0x001679F0
+#ifdef FUT_VITA
+    // Partition after sorting so equal-score ties keep the Xbox ordering.
+    // Classify once per source instead of once per target/source pair.
+    for(auto* s:sorted){
+        const auto ty=s->type;
+        const bool player=ty==8||ty==9||ty==11||ty==2||ty==4||ty==3;
+        (player?playerSources:objectSources).push_back(s);
+    }
+#endif
     for (LMTarget* t = firstTarget; t; t = t->next) { // +0x08, next +0xD4
         UpdateNodeAt(t, 0.0f);                        // Update(0, 1)
         const ni::NiPoint3 p = t->world.translate;    // +0xA0
         const bool isPlayer = t == playerTarget.Get();
         u32 used = 0, directional = 0;
+#ifdef FUT_VITA
+        for(LMSource* s:(isPlayer?playerSources:objectSources)){
+            const u32 ty=s->type;
+            if(used>=t->pointLights.size()&&(ty<3||ty>7))continue;
+#else
         for (LMSource* s : sorted) {
             const u32 ty = s->type;
             const bool pointKind = !(ty == 8 || ty == 9 || ty == 11 || ty == 2 || ty == 4 || ty == 3);
             if (isPlayer == pointKind) continue;
+#endif
             const f32 r2 = F(double(s->radius) * s->radius);   // FLD; FLD ST0; FMUL; FSTP
             if (!isPlayer) {                          // (p - s) squared, compared unrounded: TEST AH,0x41; JE
+#ifdef FUT_VITA
+                const double dx=double(p.x)-s->world.translate.x;
+                if(dx*dx>r2)continue;
+                const double dz=double(p.z)-s->world.translate.z;
+                if(dz*dz>r2)continue;
+                const double dy=double(p.y)-s->world.translate.y;
+#else
                 const double dx = double(p.x) - s->world.translate.x, dy = double(p.y) - s->world.translate.y,
                              dz = double(p.z) - s->world.translate.z;
+#endif
                 if ((dz * dz + dy * dy) + dx * dx > r2) continue;
             }
             if (ty == 3 || ty == 5 || ty == 6 || ty == 4 || ty == 7) {   // a directional light

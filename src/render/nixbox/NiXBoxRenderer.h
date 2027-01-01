@@ -91,7 +91,7 @@ private:
     void DrawTriShape(ni::NiGeometry& geometry);
     // orig: 0x00149B70 (data, skin, world, bound, renderer data, 0); data null: a screen texture's buffers
     void DrawGeometry(ni::NiGeometryData* data, ni::NiSkinInstance* skin, const ni::NiTransform& world,
-                      NiGeometryBufferData& rd);
+                      NiGeometryBufferData& rd, const ni::NiBound* receiver = nullptr);
     // orig: 0x00148B70 (slot 52: data, world, bound): the particles' camera-facing quads in a dynamic vertex buffer
     void DrawParticles(ni::NiGeometryData& data, const ni::NiTransform& world, const ni::NiBound& bound);
     // orig: the vertex buffer manager's (+0x5B4) dynamic buffers: 0x00158610 -> 0x001584D0 (length): the current
@@ -111,7 +111,7 @@ private:
     void BuildScreenTexture(ni::NiScreenTexture& texture, NiVBChip*& chip, xd3d::Resource*& ib);
     // orig: 0x00146FB0 (&renderer data, data, skin, shader, properties): the buffers made or refreshed
     bool UpdateBuffers(NiGeometryBufferData& rd, ni::NiGeometryData& data, ni::NiSkinInstance* skin);
-    void SetWorldTransform(const ni::NiTransform& world);   // orig: 0x00148A30
+    void SetWorldTransform(const ni::NiTransform& world, bool particles = false);   // orig: 0x00148A30
     void RenderImmediate(ni::NiGeometry& geometry, const ni::NiCamera& camera);   // orig: 0x00140310
     void EnsureRenderData(ni::NiGeometry& geometry);
     // orig: 0x0015C640 (group, data, skin, ...) without skin partitions (+0x18 = +0x504 = 0 < 4): the data's renderer

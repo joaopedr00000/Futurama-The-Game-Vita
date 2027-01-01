@@ -7,6 +7,7 @@
 #include "engine/ni/NiMath.h"
 #include "engine/ni/NiObjects.h"
 #include "engine/ni/NiRenderer.h"
+#include "platform/vita/FrameBudget.h"
 #include "game/GameGlobals.h"
 #include "game/GameTime.h"
 #include "game/app/Breakdown.h"
@@ -372,6 +373,9 @@ bool App::OnIdle() {                                  // orig: 0x000A2CB0
     lastRender_ = qpc;
     { VD_SCOPE(Render); current_->Render(); }                               // vf0C
     // the memory-card manager's draw hook (Mem_ReturnTrue), the profiler 0x0002C9C0 (the profiler's: U)
+#ifdef FUT_VITA
+    vita_perf::FlagScope captions(vita_perf::overlayPass);
+#endif
     if (dialogue) dialogue->Render();                 // 0x000A30F7: DAT_002EBDAC->0x000D76C0
     return true;
 }
@@ -384,7 +388,14 @@ bool App::Frame() {                                   // orig: vf0C 0x000D26C0
     const bool ok = OnIdle();
     stream::Manager::Current() = previous;
     if (!ok) return false;
-    { VD_SCOPE(Overlay); if (memoryCards && memoryCards->running) memoryCards->Draw();   // (App+0xF4)+0xA: 0x000E5360
+    { VD_SCOPE(Overlay);
+#ifdef FUT_VITA
+    vita_perf::FlagScope overlay(vita_perf::overlayPass);
+#endif
+    if (memoryCards && memoryCards->running) memoryCards->Draw();
+#ifdef FUT_VITA
+    vita_perf::DialogScope errorScope;
+#endif
     if (errorOverlay) errorOverlay->Draw(); }           // 0x000F2D80
     { VD_SCOPE(Present); if (services.renderer) services.renderer->DisplayFrame(); }   // vf40
     return true;

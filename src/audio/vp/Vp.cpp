@@ -30,7 +30,7 @@ u32 VpMemoryMap::Map(const u8* data, u32 bytes, u32 pageOffset) {
     const u32 phys = static_cast<u32>(at) + pageOffset;
     ranges_[phys] = {data, bytes};
 #ifdef FUT_VITA
-    cached_=false;
+    Invalidate();
 #endif
     return phys;
 }
@@ -38,23 +38,27 @@ u32 VpMemoryMap::Map(const u8* data, u32 bytes, u32 pageOffset) {
 void VpMemoryMap::MapAt(u32 phys, const u8* data, u32 bytes) {
     ranges_[phys] = {data, bytes};
 #ifdef FUT_VITA
-    cached_=false;
+    Invalidate();
 #endif
 }
 
 void VpMemoryMap::Unmap(u32 phys) {
 #ifdef FUT_VITA
-    cached_=false;
+    Invalidate();
 #endif
     ranges_.erase(phys);
 }
 
 bool VpMemoryMap::Read(u32 phys, u8* dst, u32 n) const {
 #ifdef FUT_VITA
-    if(cached_&&phys>=cachedStart_&&u64(phys)<cachedUntil_){
-        const u32 off=phys-cachedStart_;
-        const u32 k=std::min(n,cachedRange_.bytes-off);
-        std::memcpy(dst,cachedRange_.data+off,k);
+    return ReadVoice(kVoices,phys,dst,n);
+}
+bool VpMemoryMap::ReadVoice(u32 voice,u32 phys,u8* dst,u32 n) const {
+    auto& c=cache_[std::min(voice,kVoices)];
+    if(phys>=c.start&&u64(phys)<c.until){
+        const u32 off=phys-c.start;
+        const u32 k=std::min(n,c.range.bytes-off);
+        std::memcpy(dst,c.range.data+off,k);
         if(k<n)std::memset(dst+k,0,n-k);
         return k==n;
     }
@@ -69,8 +73,8 @@ bool VpMemoryMap::Read(u32 phys, u8* dst, u32 n) const {
     const u32 off = phys - it->first;
     if (off >= it->second.bytes) return false;
 #ifdef FUT_VITA
-    cachedStart_=it->first;cachedRange_=it->second;
-    cachedUntil_=std::min(upper,u64(cachedStart_)+cachedRange_.bytes);cached_=true;
+    c.start=it->first;c.range=it->second;
+    c.until=std::min(upper,u64(c.start)+c.range.bytes);
 #endif
     const u32 k = std::min(n, it->second.bytes - off);
     std::memcpy(dst, it->second.data + off, k);
@@ -127,14 +131,18 @@ bool Vp::Ended(u32 v) const {
 
 u32 Vp::Position(u32 v) const { return static_cast<u32>(runs_[v % kVoices].pos >> 32); }
 
-bool Vp::ReadBytes(const VoiceRegs& r, u32 byteOffset, u8* dst, u32 n) const {
+bool Vp::ReadBytes([[maybe_unused]] u32 voice, const VoiceRegs& r, u32 byteOffset, u8* dst, u32 n) const {
     // the buffer is linear in the SGE space: address = base + offset, page = SGE[address >> 12] (H: the library
     // writes base = SGE index << 12 | page offset and one SGE per 4 KB page)
     bool ok = true;
     u32 a = r.bufBase + byteOffset;
     while (n) {
         const u32 k = std::min(n, 0x1000 - (a & 0xFFF));
+#ifdef FUT_VITA
+        ok &= mem_.ReadVoice(voice,fe_.SgePage(a >> 12) + (a & 0xFFF), dst, k);
+#else
         ok &= mem_.Read(fe_.SgePage(a >> 12) + (a & 0xFFF), dst, k);
+#endif
         dst += k, a += k, n -= k;
     }
     return ok;
@@ -152,19 +160,19 @@ s32 Vp::Fetch(u32 v, Run& run, u64 index, u32 ch, const Format& f) {
     switch (f.container) {
     case 0: {                                     // 8-bit unsigned PCM
         u8 b = 0x80;
-        ReadBytes(r, i * channels + ch, &b, 1);
+        ReadBytes(v, r, i * channels + ch, &b, 1);
         return (static_cast<s32>(b) - 128) << 8;
     }
     case 1: {                                     // 16-bit PCM
         u8 b[2] = {};
-        ReadBytes(r, 2 * (i * channels + ch), b, 2);
+        ReadBytes(v, r, 2 * (i * channels + ch), b, 2);
         return static_cast<s16>(b[0] | b[1] << 8);
     }
     case 2: {                                     // Xbox ADPCM: 64 samples per 36-byte block per channel
         const s64 block = i / 64;
         if (run.adpcmBlock != block) {
             u8 raw[72] = {};
-            ReadBytes(r, static_cast<u32>(block) * 36 * channels, raw, 36 * channels);
+            ReadBytes(v, r, static_cast<u32>(block) * 36 * channels, raw, 36 * channels);
             for (u32 c = 0; c < channels; ++c) {
                 const u8* groups[8];
                 for (u32 g = 0; g < 8; ++g) groups[g] = raw + 4 * channels + (g * channels + c) * 4;
@@ -281,7 +289,7 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
         run.pos = static_cast<u64>(st.cboWritten ? r.bufCbo : 0) << 32;
     }
     if (!st.on || st.paused || run.ended) return;
-    ++running_;
+    if (levels_) ++running_;
     const Format f = DecodeFormat(r.fmt);
     const bool stereo = f.stereo;
     const s32 pitch = PitchValue(r);
@@ -336,6 +344,17 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
 #ifdef FUT_VITA
     u8 activeSlots[8];u32 activeCount=0;
     for(u32 k=0;k<8;++k)if(gain[k])activeSlots[activeCount++]=u8(k);
+    // The source mapping stays locked for this block. Fetch a contiguous
+    // PCM span once, including the extra sample needed for interpolation.
+    // Loop boundaries, streams and extreme pitch retain the scalar path.
+    s16 pcm[66*2];
+    const u32 first=u32(run.pos>>32),channels=stereo?2u:1u;
+    bool linear=false;
+    if(!streamVoice&&f.container==1&&step<=(2ull<<32)&&first<=r.bufEbo){
+        const u32 span=u32((u64(u32(run.pos))+step*(kFrame-1))>>32)+2;
+        if(span-1<=r.bufEbo-first)
+            linear=ReadBytes(v,r,first*channels*2,reinterpret_cast<u8*>(pcm),span*channels*2);
+    }
 #endif
     for (u32 i = 0; i < kFrame; ++i) {
         // 48 kHz streams at unity pitch need one fetch per channel, including at ADPCM block boundaries.
@@ -360,6 +379,13 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
             run.pos -= ((idx - r.bufLbo) / len) * (len << 32);
             idx = run.pos >> 32;
         }
+#ifdef FUT_VITA
+        if(linear){
+            const auto* p=pcm+(u32(idx)-first)*channels;
+            for(unsigned c=0;c<channels;++c)
+                s[c]=fractional?Interpolate(p[c],p[c+channels],run.pos,bits):p[c];
+        }else
+#endif
         if (!streamVoice)
             for (u32 c = 0; c < (stereo ? 2u : 1u); ++c)
             {
@@ -404,23 +430,107 @@ void Vp::RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>
                 if (k < 4) x = OnePole(run.lp[k], x, r.fcb & 0xFFFF);
                 else if (k == 4) x = OnePole(run.lp[4], x, r.fcb >> 16);
             }
-            const s64 y = (static_cast<s64>(x) * 256 * gain[k]) >> 15;
+#ifdef FUT_VITA
+            // Preserve filter history even for the omitted room send.
+            if((bins[k]&31u)>=liveBins_)continue;
+#endif
+            const s64 y = (static_cast<s64>(x) * gain[k]) >> 7;
             acc[bins[k] & 31][i] += y;
             if (levels_) (hrtf ? levels_->slot3D : levels_->slot2D).Add(y, 0x800000);
         }
     }
 }
 
+#ifdef FUT_VITA
+void Vp::RenderPair(Bins& first,Bins& next,u32 outputBins){
+    if(levels_){RenderFrame(first,outputBins);RenderFrame(next,outputBins);return;}
+    liveBins_=std::min(outputBins,kBins);
+    // Assign each voice once for 64 samples. Streams remain together:
+    // notifier and interrupt ordering must follow the two original blocks.
+    u8 list[2][kVoices];
+    unsigned size[2]{},cost[2]{};
+    for(u32 v=0;v<kVoices;++v){
+        const auto& st=fe_.Voice(v);
+        if(st.generation==runs_[v].generation&&(!st.on||st.paused||runs_[v].ended))continue;
+        const unsigned lane=!(st.r.fmt&kFmtStream)&&cost[1]<cost[0];
+        list[lane][size[lane]++]=u8(v);
+        cost[lane]+=st.r.hrtf==kNoHrtf?1:3;
+    }
+    const bool parallel=split_&&size[1]&&size[0]+size[1]>=6;
+    auto mix=[&](unsigned lane){
+        for(unsigned f=0;f<2;++f){
+            auto& sums=pairSums_[lane][f];
+            for(u32 b=0;b<liveBins_;++b)sums[b].fill(0);
+            for(unsigned l=lane;l<(parallel?lane+1:2);++l)
+                for(unsigned i=0;i<size[l];++i){
+                    const auto v=list[l][i];
+                    RenderVoice(v,runs_[v],sums);
+                }
+        }
+    };
+    if(parallel)split_(owner_,[](void* p,unsigned lane){(*static_cast<decltype(mix)*>(p))(lane);},&mix);
+    else mix(0);
+    for(unsigned f=0;f<2;++f){
+        auto& out=f?next:first;
+        for(u32 b=0;b<liveBins_;++b){
+            auto& sum=pairSums_[0][f][b];
+            if(parallel)for(u32 i=0;i<kFrame;++i)sum[i]+=pairSums_[1][f][b][i];
+            const auto shift=fe_.Headroom(b);
+#ifdef __ARM_NEON
+            fut_mix_bin(out[b].data(),sum.data(),kFrame,shift);
+#else
+            for(u32 i=0;i<kFrame;++i)out[b][i]=BinValue(sum[i],shift);
+#endif
+        }
+    }
+    frames_+=2;
+}
+#endif
+
 void Vp::RenderFrame(Bins& out, u32 outputBins) {
     std::array<std::array<s64, kFrame>, kBins> acc{};
     running_ = 0;
+    const u32 count = levels_ ? kBins : std::min(outputBins, kBins);
+#ifdef FUT_VITA
+    liveBins_=count;
+    if (split_ && !levels_) {
+        // Each lane has its own FIR history (by voice) and 64-bit sums.
+        // Keep all stream notifiers and interrupt writes on the same lane.
+        u8 voices[2][kVoices];
+        unsigned n[2]{}, cost[2]{};
+        for (u32 v=0;v<kVoices;++v) {
+            const auto& st=fe_.Voice(v);
+            if(st.generation==runs_[v].generation && (!st.on || st.paused || runs_[v].ended))continue;
+            const unsigned lane=!(st.r.fmt & kFmtStream) && cost[1]<cost[0];
+            voices[lane][n[lane]++]=u8(v);
+            cost[lane]+=st.r.hrtf==kNoHrtf?1:3;
+        }
+        if (n[0]+n[1]>=6 && n[1]) {
+            auto mix=[&](unsigned lane) {
+                auto& sums=lane?second_:acc;
+                if(lane)for(auto& bin:sums)bin.fill(0);
+                for(unsigned i=0;i<n[lane];++i){
+                    const u32 v=voices[lane][i];
+                    RenderVoice(v,runs_[v],sums);
+                }
+            };
+            split_(owner_,[](void* p,unsigned lane){(*static_cast<decltype(mix)*>(p))(lane);},&mix);
+            for(u32 b=0;b<count;++b)
+                for(u32 i=0;i<kFrame;++i)acc[b][i]+=second_[b][i];
+        } else {
+            for(unsigned lane=0;lane<2;++lane)for(unsigned i=0;i<n[lane];++i){
+                const u32 v=voices[lane][i];
+                RenderVoice(v,runs_[v],acc);
+            }
+        }
+    } else
+#endif
     for (u32 v = 0; v < kVoices; ++v) {
         const VoiceState& voice = fe_.Voice(v);
         // New generations must reset the cursor even if playback starts paused.
         if (voice.generation != runs_[v].generation || (voice.on && !voice.paused && !runs_[v].ended))
             RenderVoice(v, runs_[v], acc);
     }
-    const u32 count = levels_ ? kBins : std::min(outputBins, kBins);
     for (u32 b = 0; b < count; ++b) {
         const auto shift = fe_.Headroom(b);
 #if defined(FUT_VITA) && defined(__ARM_NEON)

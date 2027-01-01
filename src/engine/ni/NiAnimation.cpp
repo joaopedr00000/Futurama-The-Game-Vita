@@ -381,7 +381,13 @@ void NiSingleDataController::LinkObject(NiStream& s) {
     dataPtr = s.ResolveLink(data);
 }
 
-NiKeyframeData* NiKeyframeController::Data() const { return dynamic_cast<NiKeyframeData*>(dataPtr.Get()); }
+NiKeyframeData* NiKeyframeController::Data() const {
+#ifdef FUT_VITA
+    return dataPtr ? dataPtr->AsKeyframeData() : nullptr;
+#else
+    return dynamic_cast<NiKeyframeData*>(dataPtr.Get());
+#endif
+}
 
 void NiKeyframeController::Update(f32 time) {         // orig: 0x001270B0
     bool update = false;
@@ -401,7 +407,11 @@ void NiKeyframeController::Update(f32 time) {         // orig: 0x001270B0
     if (!kd) return;
     const f32 scaled = F(ComputeScaledTime(time));
     lastScaledTime = scaled;
+#ifdef FUT_VITA
+    auto* node = targetPtr ? targetPtr->AsAVObject() : nullptr;
+#else
     auto* node = dynamic_cast<NiAVObject*>(targetPtr);
+#endif
     if (node) {
         if (kd->rotations.type == KeyType::Euler && !kd->rotations.euler.empty())
             node->local.rotate = QuatToRotation(InterpolateEuler(scaled, kd->rotations.euler[0]));

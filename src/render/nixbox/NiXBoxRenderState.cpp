@@ -206,7 +206,21 @@ void NiXBoxRenderState::ApplyShade(const ni::NiShadeProperty* p) {   // orig: 0x
 }
 
 void NiXBoxRenderState::ApplyAlpha(const ni::NiAlphaProperty* p) {   // orig: 0x00159300
+#ifdef FUT_VITA
+    // Clones can share a mutable alpha property. Track the actual blend,
+    // comparison and threshold, including edits made within this scene.
+    if(!p){
+        lastAlpha=nullptr;
+        SetSimple(RS_ALPHABLENDENABLE,0);
+        SetSimple(RS_ALPHATESTENABLE,0);
+        return;
+    }
+    const u32 bits=u32(p->flags)|(u32(p->alphaTestRef)<<16);
+    if(lastAlpha&&bits==lastAlphaBits&&!reapply)return;
+    lastAlphaBits=bits;
+#else
     if (p == lastAlpha && !reapply) return;
+#endif
     lastAlpha = p;
     if (!p) return;                                   // (the original reads the null property)
     const u32 f = p->flags;

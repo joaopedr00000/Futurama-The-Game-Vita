@@ -7,6 +7,11 @@
 #include "core/CrtString.h"
 #include "engine/ni/NiCull.h"
 #include "engine/ni/NiRenderer.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#include "render/xd3d/XD3DDevice.h"
+#include <cstdio>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -42,7 +47,7 @@ Liquid* SpawnLiquid(LevelData& level, LiquidDef& def, Owner* owner, ni::NiGeomet
     return o;
 }
 
-LiquidResource::LiquidResource(LevelData& level, u32 layers, u32 t, f32 pa, f32 pb)
+LiquidResource::LiquidResource(LevelData& level, u32 layers, u32 t, f32 pa, f32 pb, [[maybe_unused]] const char* const* names)
     : type(t), a(pa), b(pb), layerCount(layers) {     // orig: 0x0006B700 (+0x14 = 0; ++[0x0030EBC8], the object count)
     camera = new ni::NiCamera;                        // new(0x250) 0x001009D0 (never updated: identity axes)
     static const ni::NiPoint3 kV[4] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};   // [esp+0x40..]
@@ -67,10 +72,57 @@ LiquidResource::LiquidResource(LevelData& level, u32 layers, u32 t, f32 pa, f32 
         polygons[i]->AttachProperty(tp);
         camera->AttachScreenPolygon(polygons[i].Get());   // 0x00019460
     }
+#ifdef FUT_VITA
+    if(vita_lava::Surface::Supported(type)&&(layers==3||layers==5)&&level.renderer&&level.renderer->D3DDevice()){
+        const auto decode=[&](const char* name,render::DecodedTexture& dst){
+            auto* src=dynamic_cast<ni::NiSourceTexture*>(level.FindTexture(name));
+            return src&&src->pixelDataObj&&render::DecodePixelData(*src->pixelDataObj,dst);
+        };
+        render::DecodedTexture glow,back;
+        const bool topOk=decode(names[0],glow),backOk=decode(names[layers-1],back);
+        if(type==2&&topOk!=backOk){
+            // The two NTSC water maps share the same image.
+            if(topOk)back=glow;else glow=back;
+        }
+        if(surface.Init(glow,back,type)){
+            auto* device=level.renderer->D3DDevice();
+            pixels=device->CreateTexture2(128,128,1,0,6);
+            if(pixels){
+                surfaceSource=new ni::NiSourceTexture;
+                surfaceSource->name="VitaLiquid";
+                pixels->liquidType=u8(type);
+                level.renderer->SetSourceTextureD3D(*surfaceSource,pixels);
+                device->Release(pixels);
+                std::fprintf(stderr,"[liquid] level=%s type=%u layers=%u top=%s back=%s CPU RGBA 128x128\n",
+                             level.name.c_str(),type,layers,names[0],names[layers-1]);
+                return;
+            }
+        }
+        std::fprintf(stderr,"[liquid] level=%s type=%u using original target\n",level.name.c_str(),type);
+    }
+#endif
     // NiRenderedTexture::Create 0x00140070 @0x0006BBD1 (prefs {1, 2, 3}), retried @0x0006BC1F (prefs {2, 2, 3})
     texture = ni::CreateRenderedTexture(128, 128, level.renderer);
     if (!texture) texture = ni::CreateRenderedTexture(128, 128, level.renderer);
 }
+
+#ifdef FUT_VITA
+void LiquidResource::UpdateSurface(ni::NiRenderer& renderer){
+    vita_lava::Surface::Offsets offsets{};
+    for(unsigned i=0;i<layerCount;++i){
+        const auto& uv=polygons[i]->uvs[3]; // top-left after the original flips and scroll
+        offsets[i]={surface.Offset(uv.u),surface.Offset(uv.v)};
+    }
+    if(surface.layers==layerCount&&surface.last==offsets)return;
+    renderer.D3DDevice()->BeforeWrite(pixels);
+    if(surface.Compose(pixels->data,layerCount,offsets)){
+        ++pixels->revision;
+        pixels->resident=false;
+        if(type==0)++vita_perf::lavaUpdates;
+        else ++vita_perf::liquidUpdates;
+    }
+}
+#endif
 
 namespace {
 
@@ -131,6 +183,14 @@ bool Liquid::Init() {                                 // orig: 0x0006BC60
     if (!tp) return false;                            // (the liquid object stays alive)
     if (!tp->HasMap(0)) return false;
     const u32 type = static_cast<LiquidDef&>(*def).liquid;
+#ifdef FUT_VITA
+    // Leave the stage's own animated base map attached when neither
+    // water layer exists in this chapter's effects file.
+    if(type==2&&!level.FindTexture("WaterShine.tga")&&!level.FindTexture("WaterBack.tga")){
+        std::fprintf(stderr,"[liquid] level=%s water retained stage material\n",level.name.c_str());
+        return false;
+    }
+#endif
     // The layers (jump table 0x0006C85C; types above 8 keep the defaults). `zero` = 0x0006A5C0(+0x40, (0, 0)): both
     // parameters equal to 0 (FCOMP; TEST AH,0x44; JP: NaN is not equal). The velocities +0x48 + 8i start at 0 (ctor).
     LayerSet L;
@@ -249,7 +309,7 @@ bool Liquid::Init() {                                 // orig: 0x0006BC60
     bool created = false;
     if (!resource) {
         created = true;                               // [esp+0x13]
-        resource = new LiquidResource(level, L.count, type, paramA, paramB);   // new(0x74) 0x0006B700
+        resource = new LiquidResource(level, L.count, type, paramA, paramB, L.names);
         auto& cache = level.liquidResources;          // 0x0006B630: the first null slot, else appended
         auto slot = std::find_if(cache.begin(), cache.end(), [](const auto& r) { return !r; });
         if (slot != cache.end()) *slot = resource;
@@ -257,7 +317,11 @@ bool Liquid::Init() {                                 // orig: 0x0006BC60
     }
     LiquidResource& res = *resource;
     stamp = res.stamp;                                // 0x0006C431: +0x38 = res+0x14
-    tp->maps[0].textureObj = res.texture.Get();       // m0->texture = res+0x1C (the geometry shows the layers)
+#ifdef FUT_VITA
+    if(res.surfaceSource)tp->maps[0].textureObj=res.surfaceSource.Get();
+    else
+#endif
+        tp->maps[0].textureObj = res.texture.Get();   // m0->texture = res+0x1C (the geometry shows the layers)
     if (created)
         for (u32 i = 0; i < L.count && i < res.layerCount; ++i) {
             ni::NiTexturingProperty::Map map;         // new(0x18) Map::Map 0x0001D570 (clamp 3, filter 0, ps2 0 / 0xFFB5)
@@ -278,12 +342,20 @@ bool Liquid::Init() {                                 // orig: 0x0006BC60
                 }
             SetLayerBlend(*res.alpha[i], L.modes[i]);
         }
+#ifdef FUT_VITA
+    if(created&&res.surfaceSource)res.UpdateSurface(*level.renderer);
+#endif
     if (colorMode) {
         ni::NiGeometryData& d = *g->modelData;
         if (d.colors.empty()) d.colors.assign(d.vertexCount, {});   // orig: CreateColors 0x00143C40 (zeroed)
         if (auto* vc = dynamic_cast<ni::NiVertexColorProperty*>(GetProperty(*g, 9))) {
             vc->sourceVertexMode = 1;
             UpdateColors();
+#ifdef FUT_VITA
+        } else if(res.surfaceSource){
+            // Missing local colour properties must not leave black vertices.
+            UpdateColors();
+#endif
         } else {
             geometry = nullptr;                       // (the colours stay allocated, the mode unchanged)
         }
@@ -350,7 +422,11 @@ bool Liquid::PostUpdate() {                           // orig: vf0C 0x0006B010 (
     }
     if (layers) {                                     // 0x0006B1C9: the layers into the resource's texture
         ni::NiRenderer* r = level.renderer;           // App->vf14() (the play tests have none: a no-op there)
-        if (r) {
+#ifdef FUT_VITA
+        if(r&&res.surfaceSource)res.UpdateSurface(*r);
+        else
+#endif
+        if (r&&res.texture) {
             ni::NiCamera& cam = *res.camera;
             cam.renderer = r;                         // 0x00013D40 (+0x1A8)
             r->SetRenderTarget(res.texture.Get());    // vf3C
@@ -378,12 +454,19 @@ void Liquid::UpdateColors() {                         // orig: 0x0006A670 (x87; 
         return;
     }
     if (colorMode != 3 && colorMode != 4) return;
+#ifdef FUT_VITA
+    static const vita_lava::Waves waves;
+#endif
     for (size_t i = 0; i < d.colors.size() && i < d.vertices.size(); ++i) {
         const double x = d.vertices[i].x, z = d.vertices[i].z;
+#ifdef FUT_VITA
+        const double f=waves.Value(t,x,z);
+#else
         const double s = std::sin(t + x);
         const double c1 = std::cos(s * double(2.14f) + z * double(0.11f));
         const double s2 = std::sin(std::cos(t + z) * double(2.12f) + x * double(0.11f));
         const double f = (c1 + s2) * double(0.2f) + double(0.6f);
+#endif
         ni::NiColorA& c = d.colors[i];
         c.r = F(double(b[0]) + F(double(a[0]) * f));
         c.g = F(double(b[1]) + F(double(a[1]) * f));

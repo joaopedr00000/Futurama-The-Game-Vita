@@ -185,6 +185,16 @@ bool Stage::TagEffects(ni::NiAVObject* obj) {        // orig: 0x000D0870
     }
     auto* g = dynamic_cast<ni::NiGeometry*>(obj);
     if (!g) return false;
+#ifdef FUT_VITA
+    // The tag alone also occurs on solid mechanisms. Filter the separate
+    // blended overlays, leaving the underlying object and collision intact.
+    if(TagOnSelfOrAncestor(g,"NiData_Shadow")||TagOnSelfOrAncestor(g,"NiData_Shadows")){
+        auto* a=dynamic_cast<ni::NiAlphaProperty*>(GetProperty(*g,0));
+        if(!a&&g->propertyState)
+            a=static_cast<ni::NiAlphaProperty*>(g->propertyState->slot[ni::NiPropertyState::kAlpha].Get());
+        if(a&&(a->flags&0x201))g->shadowMesh=true;
+    }
+#endif
     bool r = false;
     static constexpr const char* kLiquids[6][2] = {
         {"NiData_Lava", "Liquid_Lava"},   {"NiData_Slime", "Liquid_Slime"}, {"NiData_Water", "Liquid_Water"},

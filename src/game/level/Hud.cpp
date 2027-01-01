@@ -1,5 +1,8 @@
 // The in-game HUD; see Hud.h. x87 arithmetic in the original's order (double = the register, F() = a float store).
 #include "game/level/Hud.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 
 #include "core/CrtString.h"
 #include "engine/ni/NiCull.h"
@@ -777,10 +780,19 @@ struct HudHead : HudElement {
         ni::ConvertToOutlines(mesh.Get());            // 0x0013E5E0
         face->mesh = GetObjectByName(node.Get(), meshName.c_str());   // vf54
         if (player) {
+#ifdef FUT_VITA
+            // The portrait is rendered in another camera at the origin.
+            // World-space projectors and environment UVs do not belong here.
+            if (auto* pn=player->GetNode())
+                for(const auto& fx:pn->effects)
+                    if(auto* light=dynamic_cast<ni::NiLight*>(fx.Get()))
+                        light->AttachAffectedNode(node.Get());
+#else
             if (ni::NiNode* pn = player->GetNode())
                 for (size_t i = 0; i < pn->effects.size(); ++i)   // (+0xD8 from the head)
                     if (pn->effects[i]) pn->effects[i]->AttachAffectedNode(node.Get());   // 0x001419B0
             if (player->envEffect) player->envEffect->AttachAffectedNode(node.Get());
+#endif
         }
         auto* z = new ni::NiZBufferProperty;          // new(0x1C): flags 3, function 3 (vtable 0x00296C80)
         z->flags = 3, z->testFunction = 3;
@@ -809,8 +821,25 @@ struct HudHead : HudElement {
     void Draw() override {
         if (!active || !face) return;
         if (headCamera->renderer) headCamera->renderer->ClearBuffer(headCamera->port, 4);
+#ifdef FUT_VITA
+        {
+            vita_perf::FlagScope maskPass(vita_perf::portraitMask);
+            ni::VisitForCulling(*maskCamera, nullptr);
+            ++vita_perf::maskPasses;
+        }
+#else
         ni::VisitForCulling(*maskCamera, nullptr);    // (+0x15C: no scene)
+#endif
+#ifdef FUT_VITA
+        // The mask and portrait scissor also apply to the generated lines.
+        const auto savedMode=ni::g_outlineMode;
+        ni::g_outlineMode=2;
+        vita_perf::FlagScope portrait(vita_perf::portraitPass);
+#endif
         ni::VisitForCulling(*headCamera, node.Get());
+#ifdef FUT_VITA
+        ni::g_outlineMode=savedMode;
+#endif
     }
 };
 

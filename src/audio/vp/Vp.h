@@ -25,6 +25,9 @@ public:
     virtual ~VpMemory() = default;
     // Copies n bytes from physical address `phys`; false (and zeros) where nothing is mapped.
     virtual bool Read(u32 phys, u8* dst, u32 n) const = 0;
+#ifdef FUT_VITA
+    virtual bool ReadVoice(u32, u32 phys, u8* dst, u32 n) const { return Read(phys,dst,n); }
+#endif
 };
 
 // Host buffers mapped at page-aligned stand-in physical addresses (what the port gives the SGE table).
@@ -37,6 +40,9 @@ public:
     // Maps at a given physical address (tests replaying the oracle's addresses).
     void MapAt(u32 phys, const u8* data, u32 bytes);
     bool Read(u32 phys, u8* dst, u32 n) const override;
+#ifdef FUT_VITA
+    bool ReadVoice(u32 voice, u32 phys, u8* dst, u32 n) const override;
+#endif
 
 private:
     struct Range {
@@ -46,12 +52,11 @@ private:
     std::map<u32, Range> ranges_;                // start -> range
     u32 next_ = 0x01000000;
 #ifdef FUT_VITA
-    // Only read under the backend's mixer lock. Map/Unmap invalidate the
-    // cached pointer before any caller can release its backing allocation.
-    mutable bool cached_=false;
-    mutable u32 cachedStart_=0;
-    mutable u64 cachedUntil_=0;
-    mutable Range cachedRange_{};
+    // A single writer per voice during a mix. Streams share the last slot
+    // and stay on one lane. Mappings change only outside a mix, under lock.
+    struct Cache { u64 until; u32 start; Range range; };
+    mutable std::array<Cache, kVoices+1> cache_{};
+    void Invalidate() { for(auto& c:cache_) c.until=0; }
 #endif
 };
 
@@ -125,6 +130,13 @@ public:
     // Mixes one 32-sample frame of every running voice into `bins` (cleared first; 24-bit two's complement).
     // Only the requested prefix is written, unless collecting levels.
     void RenderFrame(Bins& bins, u32 outputBins = kBins);
+#ifdef FUT_VITA
+    // Synchronous dispatch: execute lanes 0 and 1 exactly once, join before return.
+    using Split = void (*)(void*, void (*)(void*, unsigned), void*);
+    void SetMixer(Split split, void* owner) { split_=split; owner_=owner; }
+    // Two consecutive blocks under one published register snapshot.
+    void RenderPair(Bins& first,Bins& next,u32 outputBins);
+#endif
     // A non-looping voice that played past its end buffer offset (the hardware stops it; L8).
     bool Ended(u32 voice) const;
     // The voice's current sample position (integer part), as the hardware's CBO would read.
@@ -161,7 +173,7 @@ private:
     s32 StreamFetch(u32 v, Run& run, u32 segment, u64 index, u32 ch);
     void RenderVoice(u32 v, Run& run, std::array<std::array<s64, kFrame>, kBins>& acc);
     s32 Fetch(u32 v, Run& run, u64 index, u32 ch, const Format& f);
-    bool ReadBytes(const VoiceRegs& r, u32 byteOffset, u8* dst, u32 n) const;
+    bool ReadBytes(u32 voice, const VoiceRegs& r, u32 byteOffset, u8* dst, u32 n) const;
     s32 HrirTap(u32 byte) const;
 
     const VpFrontEnd& fe_;
@@ -172,6 +184,14 @@ private:
     u64 frames_ = 0;
     Levels* levels_ = nullptr;
     u32 running_ = 0;
+#ifdef FUT_VITA
+    Split split_=nullptr;
+    void* owner_=nullptr;
+    std::array<std::array<s64,kFrame>,kBins> second_{};
+    using Sums=std::array<std::array<s64,kFrame>,kBins>;
+    Sums pairSums_[2][2];
+    u32 liveBins_=kBins;
+#endif
     VpNotifierMemory* notifiers_ = nullptr;
     bool interrupt_ = false;
 };

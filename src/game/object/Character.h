@@ -256,6 +256,9 @@ public:
     ni::NiPointer<ni::NiRenderedTexture> shadowTexture;   // orig: +0x5A8 (128 x 128; null without a renderer)
     ni::NiPointer<ni::NiCamera> shadowCamera;         // orig: +0x5B0
     std::unique_ptr<MasterPropertyAccumulator> shadowAccumulator;   // orig: +0x5B4
+#ifdef FUT_VITA
+    bool reuseShadowMask = false;
+#endif
     // orig: 0x0003B960 (players' vf0C, `draw` = not first person): the shadow camera above the character, the pass
     // into the shadow texture (renderer_plan.md 9).
     void RenderShadow(bool draw);

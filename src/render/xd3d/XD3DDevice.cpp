@@ -116,6 +116,8 @@ Resource* XD3DDevice::CreateTexture2(u32 width, u32 height, u32 levels, u32 usag
 u8* XD3DDevice::LockRect(Resource* surface) {
     if (!surface || !surface->parent) return nullptr;
 #ifdef FUT_VITA
+    BeforeWrite(surface->parent);
+    surface->parent->resident=false;
     if (surface->parent->data.empty()) AllocateTexels(surface->parent);
 #endif
     const Resource& t = *surface->parent;
@@ -134,6 +136,9 @@ Resource* XD3DDevice::CreateStandAloneSurface(u32 width, u32 height, u32 format)
 
 Resource* XD3DDevice::GetSurfaceLevel2(Resource* texture, u32 level) {
     if (!texture) return nullptr;
+#ifdef FUT_VITA
+    BeforeWrite(texture);
+#endif
     Resource* r = NewResource(ResourceKind::kSurface);
     r->parent = texture;
     r->level = level;
@@ -149,18 +154,39 @@ Resource* XD3DDevice::CreateIndexBuffer2(u32 length) {
     return r;
 }
 
-u8* XD3DDevice::Lock2(Resource* vb, u32) { return vb ? vb->data.data() : nullptr; }
+u8* XD3DDevice::Lock2(Resource* vb, u32) {
+#ifdef FUT_VITA
+    BeforeWrite(vb);
+    if(vb){
+        vb->boundedIndices=0;
+        if(vb->kind==ResourceKind::kVertexBuffer)++vb->revision;
+    }
+#endif
+    return vb ? vb->data.data() : nullptr;
+}
 void XD3DDevice::GetDesc(Resource*) {}
 void XD3DDevice::AddRef(Resource* r) {
     if (r) ++r->refs;
 }
 void XD3DDevice::Release(Resource* r) {
+#ifdef FUT_VITA
+    // The producer owns refs. Only the final release mutates queued data.
+    if(r&&r->refs==1)BeforeWrite(r);
+#endif
     if (!r || !r->refs || --r->refs) return;
 #ifdef FUT_VITA
     // The surface acquired its parent in GetSurfaceLevel2. Keep handle
     // identity stable for state caches but release the backing bytes.
     if (r->parent) Release(r->parent);
-    if (r->kind == ResourceKind::kTexture) std::vector<u8>().swap(r->data);
+    // Repeated level changes can otherwise retain every retired mesh.
+    // BeforeWrite above has finished any queued reader of this resource.
+    if(indices==r){indices=nullptr;indexData=nullptr;baseVertex=0;}
+    if(streamSource==r){streamSource=nullptr;streamStride=0;}
+    if(r->kind==ResourceKind::kTexture || r->kind==ResourceKind::kIndexBuffer ||
+       r->kind==ResourceKind::kVertexBuffer){
+        r->boundedIndices=0;
+        std::vector<u8>().swap(r->data);
+    }
 #endif
 }
 

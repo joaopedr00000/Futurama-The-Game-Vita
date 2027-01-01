@@ -114,7 +114,8 @@ public:
     // vf10 (0x001624A0, no-op)
     void Begin(const ni::NiPropertyState& props);
     // orig: 0x00159EE0 -> vf08 0x001643F0 (props, effects, ..., the texture sets): the passes; the flags
-    u32 BuildPasses(const ni::NiPropertyState& props, const ni::NiDynamicEffectState* effects, u32 textureSets);
+    u32 BuildPasses(const ni::NiPropertyState& props, const ni::NiDynamicEffectState* effects, u32 textureSets,
+                    const ni::NiBound* receiver = nullptr);
     u32 NextPass();                                   // orig: 0x00159EF0 -> vf0C 0x00162940
     void ApplyPixelShader();                          // orig: 0x00159FA0 -> 0x00163D60
     void ApplyVertexShader(u32 fvf);                  // orig: 0x00159FB0 -> 0x00163DA0
@@ -132,7 +133,8 @@ private:
     NiXBoxTexturePipeline(const NiXBoxTexturePipeline& manager, ScreenTextureTag);   // orig: 0x001602B0
     void InitPipelineObject();                        // orig: 0x00164090's 0x00163480 and 0x00163AD0
     NiXBoxTexturePipeline& Obj() { return active_ ? *active_ : *this; }   // mgr +8
-    u32 BuildDefaultPasses(const ni::NiPropertyState& props, const ni::NiDynamicEffectState* effects, u32 sets);
+    u32 BuildDefaultPasses(const ni::NiPropertyState& props, const ni::NiDynamicEffectState* effects, u32 sets,
+                           const ni::NiBound* receiver);
     u32 BuildScreenTexturePasses(const ni::NiPropertyState& props, u32 sets);   // orig: 0x00160300
     void CreateTables();                              // orig: 0x0015A1B0 (+ 0x00159FD0 the filter table)
     void Create();                                    // orig: 0x0015ABD0

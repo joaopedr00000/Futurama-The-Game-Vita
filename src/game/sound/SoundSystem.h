@@ -143,6 +143,11 @@ public:
     // A streaming sample's disc file, which each of its voices reads its packets from (orig: every voice opens its own
     // NiUDSStream on the name; the port keeps the bytes the loader read, L).
     std::vector<u8> file;
+#ifdef FUT_VITA
+    std::vector<s16> pcm;
+    std::vector<u8> decodedFormat;
+    void Predecode();
+#endif
 
     // orig: 0x000CB7B0 ParseRiffMemory (non-streaming) and the file loader 0x000CB9F0 (its streaming branch: a data
     // chunk of at least nAvgBytesPerSec keeps ten packets of pre-roll, +0x18 the chunk's length).
@@ -175,6 +180,11 @@ public:
     bool paused = false;                             // orig: +0x1F
     bool finished = false;                           // orig: +0x20
     bool dirty = false;                              // orig: +0x21
+#ifdef FUT_VITA
+    s32 sentFrequency=0,sentVolume=0;
+    f32 sentPan=0;
+    bool sentParams=false;
+#endif
     bool loop = false;                               // orig: +0x22
     f32 volume = 1.0f;                               // orig: +0x24
     f32 pan = 0.0f;                                  // orig: +0x28
@@ -279,6 +289,13 @@ Sample* SoundSystem::LoadSample(const std::string& path, bool streaming, Read&& 
     auto s = std::make_unique<Sample>();
     s->streaming = streaming;                        // orig: LoadFromFile 0x000CCC90: +0x27 before the parse
     if (!s->ParseRiff(bytes.data(), static_cast<u32>(bytes.size()), streaming)) return nullptr;
+#ifdef FUT_VITA
+    if(!streaming&&s->adpcm&&s->bytes<=24576){
+        size_t used=0;
+        for(const auto& old:samples)used+=old->pcm.size()*sizeof(s16);
+        if(used+4*s->bytes<=2*1024*1024)s->Predecode();
+    }
+#endif
     s->name = path;
     if (streaming) s->file = std::move(bytes);       // (the voices' packets are read from it)
     samples.push_back(std::move(s));

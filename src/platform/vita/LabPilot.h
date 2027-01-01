@@ -2,6 +2,7 @@
 // Offline test driver. Never changes health, collision, script flags or completion records.
 #include "core/fs/Vfs.h"
 #include "platform/vita/LabControls.h"
+#include "platform/vita/AsyncLog.h"
 #include "platform/vita/LabPickup.h"
 #include "game/app/App.h"
 #include "game/app/Contexts.h"
@@ -45,6 +46,8 @@ class Pilot {
     std::vector<std::string> levels;
     NextLevelButton manualNext;
     LabButton manualWeapons;
+    ManualControls manual;
+    bool manualOnly=false;
     std::set<std::string> visited, completed, targets;
     std::string level,stage,goalName;
     std::vector<NiPoint3> route;
@@ -391,7 +394,14 @@ class Pilot {
     void GrantWeapons(game::LevelData& scene){
         auto* p=scene.player;
         if(!p||p->type!=1||p->HasCockpit()||p->health<=0||p->locked||p->ladder||p->ledge||
-           p->stowedWeapon||p->pendingWeapon||!scene.defs||!scene.currentStage)return;
+           p->stowedWeapon||p->pendingWeapon||!scene.defs||!scene.currentStage){
+            if(decisionFile){
+                std::fprintf(decisionFile,"manual_L level=%s skipped=unavailable_or_busy player_type=%d\n",
+                    scene.name.c_str(),p?int(p->type):-1);
+                std::fflush(decisionFile);
+            }
+            return;
+        }
         std::array<bool,5> owned{};
         for(auto* o=p->inventory.NextObject(nullptr);o;o=p->inventory.NextObject(o)){
             auto* w=dynamic_cast<game::Weapon*>(o);
@@ -440,22 +450,24 @@ class Pilot {
         halted=true;return false;
     }
 public:
-    explicit Pilot(const fs::Vfs& vfs){
-        game::labObserveScriptPolls=true;
+    explicit Pilot(const fs::Vfs& vfs,bool human=false):manualOnly(human){
+        game::labObserveScriptPolls=!manualOnly;
         session=Now();
-        if(FILE* mode=std::fopen("ux0:data/futurama/lab_survey","r")){surveyMode=true;std::fclose(mode);}
-        std::fprintf(stderr,"[lab][mode] %s\n",surveyMode?"survey":"campaign_manual_L_R");
+        if(!manualOnly)if(FILE* mode=std::fopen("ux0:data/futurama/lab_survey","r")){surveyMode=true;std::fclose(mode);}
+        std::fprintf(stderr,"[lab][mode] %s\n",manualOnly?"manual_only R=next L=weapons":surveyMode?"survey":"campaign_manual_L_R");
         // Only level IDs accepted by the engine and present in the user's archive.
         for(int a=1;a<=5;++a)for(int b=1;b<=7;++b){
             char name[16];std::snprintf(name,sizeof name,"Level%d-%d",a,b);
             if(game::app::LevelRecords::Index(name)<0)continue;
             if(vfs.Exists(std::string("scripts\\")+name+".Ful") && vfs.Exists(std::string("Levels\\")+name+"\\"+name+".nif"))levels.emplace_back(name);
         }
-        decisionFile=std::fopen("ux0:data/futurama/lab_decisions_0039.log","w");
-        if(decisionFile){std::fprintf(decisionFile,"build=00.39 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
-        pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0039.log","w");pickupProbe.file=pickupFile;
-        if(pickupFile){std::fprintf(pickupFile,"build=00.39 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
-        trace=std::fopen("ux0:data/futurama/lab_trace_0039.csv","w");
+        static vita_logs::AsyncLog decisions;
+        decisionFile=decisions.Open("ux0:data/futurama/lab_decisions_0055.log");
+        if(decisionFile){std::fprintf(decisionFile,"build=00.55 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
+        if(!manualOnly)pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0055.log","w");
+        pickupProbe.file=pickupFile;
+        if(pickupFile){std::fprintf(pickupFile,"build=00.55 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
+        if(!manualOnly)trace=std::fopen("ux0:data/futurama/lab_trace_0055.csv","w");
         if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
         std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
         for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());
@@ -464,9 +476,31 @@ public:
     const char* First()const{return levels.empty()?"Level1-1":levels.front().c_str();}
     void Stop(){if(!halted)std::fprintf(stderr,"[lab][manual stop]\n");halted=true;}
     input::GamepadState Drive(game::app::App& app,bool playing,const input::GamepadState& physical){
-        if((physical.buttons&48)==48)Stop(); // START+SELECT
         const auto* active=playing&&app.ingame?app.ingame->Level():nullptr;
         auto* scene=active?active->level.get():nullptr;
+        if(manualOnly){
+            auto pad=physical;
+            const bool ready=scene&&!app.LevelName()[0]&&!app.IsMoviePlaying();
+            if(ready&&level!=scene->name){
+                level=scene->name;
+                if(decisionFile){
+                    std::fprintf(decisionFile,"frame=%d ready=%s\n",app.frame,level.c_str());
+                    std::fflush(decisionFile);
+                }
+            }
+            const auto action=manual.Poll(pad,playing,ready,levels,level);
+            if(action.level){
+                if(decisionFile){
+                    std::fprintf(decisionFile,"frame=%d manual_R from=%s to=%s\n",app.frame,level.c_str(),action.level);
+                    std::fflush(decisionFile);
+                }
+                app.carry={};app.lives=5;app.SetLevelName(action.level);
+                return {};
+            }
+            if(action.grant)GrantWeapons(*scene);
+            return pad;
+        }
+        if((physical.buttons&48)==48)Stop(); // START+SELECT
         const bool pressed=physical.analog[7]!=0;
         const bool eligible=scene&&!app.LevelName()[0]&&!(physical.buttons&48);
         const bool grant=manualWeapons.Press(physical.analog[6]!=0,eligible&&!pressed);

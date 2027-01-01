@@ -14,14 +14,24 @@ namespace {
 using detail::F;
 constexpr f32 kMaxFloat = 3.4028234663852886e38f;    // orig: DAT_002A6984
 
-NiAVObject* AsAV(NiObjectNET* o) { return dynamic_cast<NiAVObject*>(o); }
+NiAVObject* AsAV(NiObjectNET* o) {
+#ifdef FUT_VITA
+    return o ? o->AsAVObject() : nullptr;
+#else
+    return dynamic_cast<NiAVObject*>(o);
+#endif
+}
 
 // In this NetImmerse build NiVisController and NiUVController derive from NiKeyframeController (their RTTI objects
 // are registered with parent 0x002F9FF4 by the static initializers 0x0022B2C0 / 0x0022B140), so every keyframe
 // IsKindOf test below includes them. The port's class tree keeps them apart; this helper restores the original test.
 bool IsKeyframeKind(const NiTimeController* c) {
+#ifdef FUT_VITA
+    return c && c->SequenceTrack()!=NiTimeController::Track::Other;
+#else
     return dynamic_cast<const NiKeyframeController*>(c) || dynamic_cast<const NiVisController*>(c) ||
            dynamic_cast<const NiUVController*>(c);
+#endif
 }
 
 NiTextKeyExtraData* TextKeys(const NiSequence* s) { return dynamic_cast<NiTextKeyExtraData*>(s->textKeysObj.Get()); }
@@ -136,7 +146,12 @@ void NiTimeController::SetTarget(NiObjectNET* newTarget) {   // orig: 0x0013EC20
 NiSequence::NiSequence(const std::string& sequenceName, u32 count) : name(sequenceName), entries(count) {}
 
 NiTimeController* NiSequence::Controller(u32 i) const {
+#ifdef FUT_VITA
+    auto* obj=i<entries.size()?entries[i].controllerObj.Get():nullptr;
+    return obj?obj->AsTimeController():nullptr;
+#else
     return i < entries.size() ? dynamic_cast<NiTimeController*>(entries[i].controllerObj.Get()) : nullptr;
+#endif
 }
 
 NiTransformRecord& NiSequence::CacheSlot(u32& cursor) {
@@ -212,6 +227,12 @@ bool NiSequence::UpdateController(f32 time, u32 i) {   // orig: 0x0012C0A0
     if (!c) return false;
     // A visibility, UV or keyframe controller with data runs (forced, active only for this call) unless a keyframe
     // controller of higher priority drives the same target.
+#ifdef FUT_VITA
+    if(c->SequenceTrack()!=NiTimeController::Track::Ready)return false;
+    if(c->targetPtr)
+        for(auto* x=c->targetPtr->controller.Get();x;x=x->nextControllerPtr.Get())
+            if(x->priority>c->priority&&IsKeyframeKind(x))return false;
+#else
     bool hasData = false;
     if (auto* vis = dynamic_cast<NiVisController*>(c)) {
         hasData = vis->dataPtr.Get() != nullptr;
@@ -228,6 +249,7 @@ bool NiSequence::UpdateController(f32 time, u32 i) {   // orig: 0x0012C0A0
         for (NiTimeController* x = c->targetPtr->controller.Get(); x; x = x->nextControllerPtr.Get())
             if (IsKeyframeKind(x) && x->priority > maxPriority) maxPriority = x->priority;
     if (c->priority < maxPriority) return false;
+#endif
     c->SetActive(true);
     c->forceUpdate = true;
     c->Update(time);
@@ -551,13 +573,14 @@ u32 NiKeyframeManager::Hash(const std::string& key) {   // orig: 0x000C3700
 }
 
 void NiKeyframeManager::SetAt(const std::string& key, NiSequence* seq) {   // orig: 0x00037B40
-    Item*& head = buckets_[Hash(key)];
+    const u32 bucket=Hash(key);
+    Item*& head = buckets_[bucket];
     for (Item* item = head; item; item = item->next)
         if (item->key == key) {
             item->value = seq;
             return;
         }
-    head = new Item{key, seq, head};
+    head = new Item{key, seq, head, static_cast<u8>(bucket)};
     ++count_;
 }
 
@@ -579,7 +602,7 @@ bool NiKeyframeManager::RemoveAt(const std::string& key) {   // orig: 0x0003B4B0
 
 NiKeyframeManager::Item* NiKeyframeManager::NextItem(const Item* item) const {   // orig: 0x0012FF20
     if (item->next) return item->next;
-    for (u32 b = Hash(item->key) + 1; b < kHashSize; ++b)
+    for (u32 b = item->bucket + 1; b < kHashSize; ++b)
         if (buckets_[b]) return buckets_[b];
     return nullptr;
 }
@@ -601,6 +624,11 @@ void NiKeyframeManager::Update(f32 t) {               // orig: 0x00130030
     while (pos) {
         Item* item = pos;
         pos = NextItem(item);                         // the iterator moves on before the handler runs
+#ifdef FUT_VITA
+        // Inactive clips cannot call back and remove themselves. Only pin
+        // sequences that actually dispatch a handler.
+        if(!item->value||item->value->state==0)continue;
+#endif
         NiPointer<NiSequence> seq = item->value;
         if (!seq) continue;
         switch (seq->state) {

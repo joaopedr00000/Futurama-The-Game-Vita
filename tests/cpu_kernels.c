@@ -10,6 +10,32 @@ static void skin_range_test(void){
     fut_skin_bone_range(v,0,3,w,4,sizeof(w[0]),4,m,m,t,(uint8_t*)b,0,12,0,1);
     fut_skin_bone_range(v,0,3,w,4,sizeof(w[0]),4,m,m,t,(uint8_t*)b,0,12,1,3);
     for(unsigned i=0;i<9;++i)assert(a[i]==b[i]);
+    // At the new crossover, three unequal ranges accumulate multiple bones
+    // into interleaved positions/normals. Leave UV padding untouched.
+    enum { count=128, weights=192 };
+    struct W influences[weights];
+    float src[count][3],norm[count][3],full[count][8]={0},split[count][8]={0};
+    for(unsigned i=0;i<count;++i){
+        for(unsigned k=0;k<3;++k){
+            src[i][k]=((int)i-40)*(k+1.f);
+            norm[i][k]=(i+k)%5*.125f;
+        }
+        full[i][6]=split[i][6]=123;
+        full[i][7]=split[i][7]=-456;
+    }
+    for(unsigned i=0;i<weights;++i)
+        influences[i]=(struct W){(uint16_t)(i*51%count),0,i%2?.25f:.5f};
+    for(unsigned bone=0;bone<3;++bone){
+        t[0]=(float)bone;
+        fut_skin_bone(src,norm,count,influences,weights,sizeof(struct W),4,m,m,t,
+                      (uint8_t*)full,(uint8_t*)full+12,sizeof full[0]);
+        for(unsigned lane=0;lane<3;++lane)
+            fut_skin_bone_range(src,norm,count,influences,weights,sizeof(struct W),4,m,m,t,
+                                (uint8_t*)split,(uint8_t*)split+12,sizeof split[0],
+                                count*lane/3,count*(lane+1)/3);
+    }
+    assert(!memcmp(full,split,sizeof full));
+    for(unsigned i=0;i<count;++i)assert(split[i][6]==123 && split[i][7]==-456);
 }
 // Batch kernels
 static void projection_test(void){
@@ -33,6 +59,17 @@ static void projection_test(void){
     }
 }
 static void batch_test(void){
+    const float mat[3][3]={{0,-2,0},{2,0,0},{0,0,2}},trans[3]={1,-2,3};
+    float verts[33],world[34];
+    for(unsigned i=0;i<33;++i)verts[i]=(float)i;
+    for(unsigned n=0;n<=11;++n){
+        world[n*3]=-99.f;
+        fut_outline_world(verts,world,n,mat,trans);
+        for(unsigned i=0;i<3*n;i+=3){
+            assert(world[i]==1-2*verts[i+1]&&world[i+1]==2*verts[i]-2&&world[i+2]==2*verts[i+2]+3);
+        }
+        assert(world[3*n]==-99.f);
+    }
     uint16_t idx[41],dst[41];
     int64_t src[41];
     int32_t out[41];
@@ -72,6 +109,11 @@ static void batch_test(void){
     float data[]={1,2,3,4,5,6},p[3],c[4],u[2],v[2];
     fut_pack_xyz((uint8_t*)data,24,0,1,-1,-1,12,4,16,8,p,0,c,u,v,0);
     assert(u[0]==4&&u[1]==0&&v[0]==5&&v[1]==6);
+    float range[9]={0};
+    fut_pack_xyz((uint8_t*)data,12,1,2,-1,-1,-1,0,-1,0,range,0,0,0,0,0);
+    assert(!range[2]&&range[3]==4&&range[5]==6&&!range[6]);
+    fut_pack_xyz((uint8_t*)data,24,0,1,-1,-1,-1,0,-1,0,range,0,0,0,0,0);
+    assert(!memcmp(range,data,sizeof data));
 }
 int main(void){
     projection_test();
@@ -84,6 +126,9 @@ int main(void){
     fut_pack_xyz(src,36,0,1,12,24,28,8,-1,0,xyz,norm,rgba,uv,unused,lut);
     assert(memcmp(xyz,p,12)==0&&memcmp(norm,n,12)==0&&memcmp(uv,u,8)==0);
     assert(rgba[0]==lut[64]&&rgba[1]==lut[32]&&rgba[2]==lut[16]&&rgba[3]==lut[128]);
+    memset(xyz,0,sizeof xyz);
+    fut_pack_xyz(src,36,0,1,-1,24,28,8,-1,0,xyz,0,0,uv,0,0);
+    assert(memcmp(xyz,p,12)==0&&memcmp(uv,u,8)==0);
     float mat[9]={1,0,0,0,1,0,0,0,1},tr[3]={2,4,6},out[3]={0},nn[3]={0};
     fut_skin_weight(p,n,mat,mat,tr,.5f,out,nn);
     assert(out[0]==1.5f&&out[1]==3&&out[2]==4.5f&&nn[1]==.5f);

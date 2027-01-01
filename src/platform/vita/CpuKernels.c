@@ -3,6 +3,32 @@
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #endif
+// Render-only world coordinates for the outline edge classifier. Process four
+// consecutive XYZ triples together, including unaligned starts and short tails.
+void fut_outline_world(const void* input,void* output,unsigned count,
+                       const float m[3][3],const float translation[3]){
+    unsigned i=0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    for(;count-i>=4;i+=4){
+        const float32x4x3_t p=vld3q_f32((const float*)input+3*i);
+        float32x4x3_t out;
+        for(unsigned r=0;r<3;++r){
+            float32x4_t x=vmulq_n_f32(p.val[0],m[r][0]);
+            x=vmlaq_n_f32(x,p.val[1],m[r][1]);
+            x=vmlaq_n_f32(x,p.val[2],m[r][2]);
+            out.val[r]=vaddq_f32(x,vdupq_n_f32(translation[r]));
+        }
+        vst3q_f32((float*)output+3*i,out);
+    }
+#endif
+    for(;i<count;++i){
+        float p[3],out[3];
+        memcpy(p,(const uint8_t*)input+12*i,12);
+        for(unsigned r=0;r<3;++r)
+            out[r]=p[0]*m[r][0]+p[1]*m[r][1]+p[2]*m[r][2]+translation[r];
+        memcpy((uint8_t*)output+12*i,out,12);
+    }
+}
 static inline void pack_uv(float* dst,const uint8_t* p,unsigned bytes){
     if(bytes==8){
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -15,13 +41,32 @@ static inline void pack_uv(float* dst,const uint8_t* p,unsigned bytes){
 void fut_pack_xyz(const uint8_t* src,unsigned stride,unsigned begin,unsigned end,
     int normal,int color,int uv0,unsigned uv0bytes,int uv1,unsigned uv1bytes,
     float* xyz,float* normals,float* rgba,float* st0,float* st1,const float* lut){
+    /* Uniform materials: no normal or colour loads, one layout check per
+       draw. Copy only the active range of a worker's interleaved stream. */
+    if(!rgba&&normal<0&&uv1<0&&(uv0<0||uv0bytes==8)){
+        if(begin>=end)return;
+        if(uv0<0&&stride==12){
+            memcpy(xyz+3*begin,src+(size_t)begin*stride,(size_t)(end-begin)*12);
+        }else if(uv0<0){
+            for(unsigned i=begin;i<end;++i)memcpy(xyz+3*i,src+(size_t)i*stride,12);
+        }else{
+            for(unsigned i=begin;i<end;++i){
+                const uint8_t* p=src+(size_t)i*stride;
+                memcpy(xyz+3*i,p,12);
+                pack_uv(st0+2*i,p+uv0,8);
+            }
+        }
+        return;
+    }
     for(unsigned i=begin;i<end;++i){
         const uint8_t* p=src+(size_t)i*stride;
         memcpy(xyz+3*i,p,12);
         if(normal>=0)memcpy(normals+3*i,p+normal,12);
-        float* d=rgba+4*i;
-        if(color>=0){uint32_t a;memcpy(&a,p+color,4);d[0]=lut[(a>>16)&255];d[1]=lut[(a>>8)&255];d[2]=lut[a&255];d[3]=lut[a>>24];}
-        else {d[0]=1;d[1]=1;d[2]=1;d[3]=1;}
+        if(rgba){
+            float* d=rgba+4*i;
+            if(color>=0){uint32_t a;memcpy(&a,p+color,4);d[0]=lut[(a>>16)&255];d[1]=lut[(a>>8)&255];d[2]=lut[a&255];d[3]=lut[a>>24];}
+            else {d[0]=1;d[1]=1;d[2]=1;d[3]=1;}
+        }
         if(uv0>=0)pack_uv(st0+2*i,p+uv0,uv0bytes);
         if(uv1>=0)pack_uv(st1+2*i,p+uv1,uv1bytes);
     }

@@ -6,6 +6,9 @@
 #include "audio/Wav.h"
 #ifdef FUT_VITA
 #include "platform/sdl/VitaMix.h"
+#include "platform/vita/PcmRing.h"
+#include "platform/vita/PackWorker.h"
+#include <psp2/io/stat.h>
 #endif
 #include "audio/dsp/AudioDsp.h"
 #include "audio/vp/Vp.h"
@@ -64,11 +67,15 @@ using AudioMutex = std::mutex;
 constexpr u32 kFrame = 32;                           // samples per VP / GP frame (48 kHz)
 // Shorter critical sections reduce game-thread blocking on the Vita audio callback.
 #ifdef FUT_VITA
-constexpr u32 kFramesPerChunk = 1;
+constexpr u32 kFramesPerChunk = 2;
 #else
 constexpr u32 kFramesPerChunk = 4;
 #endif                   // rendered under the lock (2.7 ms of audio)
-constexpr u32 kDeviceFrames = 512;                   // the device buffer SDL is asked for (10.7 ms)
+#ifdef FUT_VITA
+constexpr u32 kDeviceFrames = 1024;                  // requested 21.3 ms, device may choose differently
+#else
+constexpr u32 kDeviceFrames = 512;
+#endif
 
 // KeQuerySystemTime: FILETIME units (100 ns since 1601) from the system clock.
 s64 SystemTimeNow() {
@@ -136,6 +143,68 @@ struct SdlSoundBackend::Impl {
 #ifdef FUT_VITA
     // Single writer (SDL). The game thread drains counters without taking the mixer lock.
     std::atomic<u32> audioUs{0}, audioWaitUs{0}, audioPeakUs{0}, audioCalls{0}, audioSamples{0};
+    vita_cpu::PackWorker mixer;
+    vp::Vp::Bins pair[2]{};
+    StereoLimiter limiter;
+    std::atomic<u32> late{0}, limited{0};
+    vita_audio::PcmRing ring;
+    static constexpr unsigned feedSamples=512;
+    static constexpr unsigned primeSamples=vita_audio::PcmRing::capacity-feedSamples;
+    std::array<float,2048> output{};
+    std::atomic<bool> stopping{false};
+    std::atomic<u32> underruns{0};
+    SceUID producer=-1,wake=-1;
+    static int Produce(SceSize,void* arg){
+        auto& d=**static_cast<Impl**>(arg);
+        while(!d.stopping.load(std::memory_order_acquire)){
+            if(d.ring.ready()>=primeSamples){
+                sceKernelWaitSema(d.wake,1,nullptr);
+                continue;
+            }
+            Feed(&d,nullptr,feedSamples*sizeof(float),0);
+        }
+        return 0;
+    }
+    void StartProducer(){
+        if(outChannels!=2)return;
+        wake=sceKernelCreateSema("fut_pcm_space",0,0,1,nullptr);
+        if(wake<0)return;
+        producer=sceKernelCreateThread("fut_pcm",Produce,0x100000f8,0x10000,0,vita_cpu::audioMask.load(),nullptr);
+        Impl* self=this;
+        if(producer<0||sceKernelStartThread(producer,sizeof self,&self)<0){
+            if(producer>=0)sceKernelDeleteThread(producer);
+            sceKernelDeleteSema(wake);
+            wake=producer=-1;
+            return;
+        }
+        // Prime before SDL starts consuming. Never wait indefinitely at startup.
+        for(int i=0;i<100&&ring.ready()<primeSamples;++i)sceKernelDelayThread(250);
+    }
+    void StopProducer(){
+        if(producer<0)return;
+        stopping.store(true,std::memory_order_release);
+        sceKernelSignalSema(wake,1);
+        sceKernelWaitThreadEnd(producer,nullptr,nullptr);
+        sceKernelDeleteThread(producer);
+        sceKernelDeleteSema(wake);
+        wake=producer=-1;
+    }
+    static void SDLCALL Consume(void* userdata,SDL_AudioStream* stream,int additional,int total){
+        auto& d=*static_cast<Impl*>(userdata);
+        if(d.producer<0){Feed(userdata,stream,additional,total);return;}
+        while(additional>0){
+            const auto n=std::min(unsigned(additional)/unsigned(sizeof(float)),unsigned(d.output.size()));
+            if(!n)break;
+            const auto got=d.ring.pop(d.output.data(),n);
+            sceKernelSignalSema(d.wake,1);
+            if(got<n){
+                ++d.underruns;
+                std::fill(d.output.begin()+got,d.output.begin()+n,0.f);
+            }
+            if(!SDL_PutAudioStreamData(stream,d.output.data(),int(n*sizeof(float))))break;
+            additional-=int(n*sizeof(float));
+        }
+    }
 #endif
 
     // Starts the hardware path: the DSP from the game's files, the library's VP set-up (published at once).
@@ -170,10 +239,16 @@ struct SdlSoundBackend::Impl {
     bool RenderLocked(u32 frames, s32* dst) {
         published.Drain(fe);
 #ifdef FUT_VITA
-        for (u32 f = 0; f < frames; ++f, dst += kFrame * outChannels) {
-            vp::Vp::Bins bins;
-            vpModel.RenderFrame(bins, 10); // MixVita consumes only bins 0..9.
-            MixVita(bins, dst, outChannels);
+        for (u32 f=0;f<frames;){
+            const u32 count=std::min(2u,frames-f);
+            if(count==2)vpModel.RenderPair(pair[0],pair[1],10);
+            else vpModel.RenderFrame(pair[0],10);
+            for(u32 i=0;i<count;++i,dst+=kFrame*outChannels){
+                if(outChannels==2&&!offline){
+                    if(limiter.Push(pair[i],dst))limited.fetch_add(1,std::memory_order_relaxed);
+                }else MixVita(pair[i],dst,outChannels);
+            }
+            f+=count;
         }
         return true;
 #else
@@ -224,11 +299,11 @@ struct SdlSoundBackend::Impl {
         d.chunk.resize(size_t(kFramesPerChunk) * kFrame * d.outChannels);
         f32* dst = d.feed.data();
         for (u32 done = 0; done < frames;) {
-            const u32 n = std::min(kFramesPerChunk, frames - done);
+            u32 n = std::min(kFramesPerChunk, frames - done);
 #ifdef FUT_VITA
             // A waiting game thread can run between 32-sample mixer blocks.
             // One bounded yield, never spin or skip PCM samples.
-            if(d.lock.gameWaiting())sceKernelDelayThread(50);
+            if(d.lock.gameWaiting()){n=1;sceKernelDelayThread(50);}
 #endif
             {
 #ifdef FUT_VITA
@@ -250,9 +325,15 @@ struct SdlSoundBackend::Impl {
             dst += samples;
             done += n;
         }
-        SDL_PutAudioStreamData(stream, d.feed.data(), int(d.feed.size() * sizeof(f32)));
+#ifdef FUT_VITA
+        if(!stream)d.ring.push(d.feed.data(),unsigned(d.feed.size()));
+        else
+#endif
+            SDL_PutAudioStreamData(stream, d.feed.data(), int(d.feed.size() * sizeof(f32)));
 #ifdef FUT_VITA
         const u32 elapsed = u32((SDL_GetTicksNS() - begin) / 1000);
+        if(u64(elapsed)*48000>u64(frames)*kFrame*1000000)
+            d.late.fetch_add(1,std::memory_order_relaxed);
         d.audioUs.fetch_add(elapsed, std::memory_order_relaxed);
         d.audioWaitUs.fetch_add(u32(waiting / 1000), std::memory_order_relaxed);
         d.audioSamples.fetch_add(frames * kFrame, std::memory_order_relaxed);
@@ -263,6 +344,23 @@ struct SdlSoundBackend::Impl {
     }
 
     bool StartOutput() {
+#ifdef FUT_VITA
+        // On four-core systems only. SDL holds the mixer lock until both
+        // halves finish; no game thread dispatch or GL call from this pool.
+        SceIoStat flag{};
+        if ((vita_cpu::packMask & 0x40000) && sceIoGetstat("ux0:data/futurama/serial_mixer",&flag)<0
+            && mixer.Start(0x40000,true)) {
+            vita_cpu::mixThreadId.store(mixer.ThreadId(0),std::memory_order_release);
+            vpModel.SetMixer([](void* ctx,void (*run)(void*,unsigned),void* job) {
+                auto& pool=*static_cast<vita_cpu::PackWorker*>(ctx);
+                auto work=[&](unsigned a,unsigned b){for(;a<b;++a)run(job,a);};
+                const auto& stats=pool.stats[unsigned(vita_cpu::WorkKind::Audio)];
+                const unsigned before=stats.workerItems;
+                pool.Execute(2,work,vita_cpu::WorkKind::Audio,2,1);
+                if(stats.workerItems!=before)vita_cpu::mixBlocks.fetch_add(1,std::memory_order_relaxed);
+            },&mixer);
+        }
+#endif
         outChannels = opt.surround ? 6 : 2;
         char frames[16];
         std::snprintf(frames, sizeof frames, "%u", kDeviceFrames);
@@ -270,14 +368,25 @@ struct SdlSoundBackend::Impl {
         const SDL_AudioSpec spec{SDL_AUDIO_F32, int(outChannels), 48000};   // (6 channels: FL FR C LFE BL BR)
         feed.reserve(2048 * outChannels);
         chunk.resize(kFramesPerChunk * kFrame * outChannels);
+#ifdef FUT_VITA
+        out = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &Impl::Consume, this);
+#else
         out = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &Impl::Feed, this);
+#endif
         if (!out) {
             std::fprintf(stderr, "audio: no output stream (%s): the game runs silent\n", SDL_GetError());
             return false;
         }
+#ifdef FUT_VITA
+        StartProducer();
+        std::fprintf(stderr,"[audio] PCM producer=%d prefill=%u\n",producer,ring.ready()/2);
+#endif
         if (!SDL_ResumeAudioStreamDevice(out)) {
             std::fprintf(stderr, "[CPU-bound][audio setup error; bottleneck unknown] SDL resume failed: %s\n", SDL_GetError());
             SDL_DestroyAudioStream(out);
+#ifdef FUT_VITA
+            StopProducer();
+#endif
             out = nullptr;
             return false;
         }
@@ -313,6 +422,10 @@ SdlSoundBackend::SdlSoundBackend(const Options& options) : impl_(std::make_uniqu
 SdlSoundBackend::~SdlSoundBackend() {
     Impl& d = *impl_;
     if (d.out) SDL_DestroyAudioStream(d.out);        // (no Feed after it returns)
+#ifdef FUT_VITA
+    d.StopProducer();
+    vita_cpu::mixThreadId.store(-1,std::memory_order_release);
+#endif
     d.out = nullptr;
     for (auto& [b, v] : d.voices) v.mcpx.reset();
     if (d.audioInit) SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -365,15 +478,19 @@ bool SdlSoundBackend::RenderFrames(u32 frames, std::vector<s32>& out) {
 }
 
 #ifdef FUT_VITA
+SdlSoundBackend::AudioStats SdlSoundBackend::TakeAudioStats(){
+    auto& d=*impl_;
+    return {d.late.exchange(0),d.limited.exchange(0),d.audioPeakUs.exchange(0),d.underruns.exchange(0)};
+}
 void SdlSoundBackend::LogAudio(unsigned frames) {
     auto& d = *impl_;
     const u32 calls = d.audioCalls.exchange(0);
     if (!calls || !frames) return;
     const u32 us = d.audioUs.exchange(0), wait = d.audioWaitUs.exchange(0);
-    const u32 peak = d.audioPeakUs.exchange(0), samples = d.audioSamples.exchange(0);
+    const u32 peak = d.audioPeakUs.load(), samples = d.audioSamples.exchange(0);
     std::fprintf(stderr, "[CPU-bound][audio wall time, includes lock wait] calls=%u samples=%u mean=%.3f ms max=%.3f ms wait=%.3f ms/call audio_per_frame=%.3f ms budget=%s\n",
         calls, samples, double(us)/calls/1000, double(peak)/1000, double(wait)/calls/1000,
-        double(us)/frames/1000, us >= frames * 1000 ? "over" : "ok");
+        double(us)/frames/1000, u64(us)*48000 >= u64(samples)*1000000 ? "over" : "ok");
 }
 #endif
 
@@ -500,12 +617,13 @@ void SdlSoundBackend::SetBufferData(Buffer b, const u8* data, u32 bytes) {
     Impl::Voice& v = it->second;
     // the voice stops before its data changes (the game always stops it first; the bytes are mapped while it plays)
     d.ds.Stop(b);
-    if (d.hardware) {
+    if (d.hardware && d.bridge.Playing(b)) {
         std::lock_guard g(d.lock);
         d.bridge.Stop(b);
     }
     v.resume = 0;                                    // CMcpxBuffer_SetBufferData 0x0024E1A2: +0x150 = 0
-    v.raw.assign(data, data ? data + bytes : data);
+    if(data&&bytes)v.raw.assign(data,data+bytes);
+    else v.raw.clear();
     v.stepPlaying = false;
     const u32 ch = v.channels ? v.channels : 1;
     v.stepLength = v.format == 0x69 ? double(bytes / (36u * ch)) * 64.0

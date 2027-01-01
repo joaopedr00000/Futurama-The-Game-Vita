@@ -4,6 +4,8 @@
 #include "render/nixbox/NiXBoxTexturePipeline.h"
 #ifdef FUT_VITA
 #include "platform/vita/BenchmarkConfig.h"
+#include "platform/vita/FrameBudget.h"
+#include "platform/vita/CharacterShadow.h"
 #include "platform/vita/Diagnostics.h"
 #endif
 
@@ -179,6 +181,9 @@ bool NiXBoxTextureManager::Precache(ni::NiSourceTexture& texture) {   // orig: 0
 void NiXBoxTextureManager::Purge(const ni::NiTexture& texture) {
     if (auto it = textures_.find(&texture); it != textures_.end()) {
         if (it->second) {
+#ifdef FUT_VITA
+            d3d_.BeforeWrite(it->second);
+#endif
             it->second->source = nullptr;             // (the object dies: no texels to decode from it)
             d3d_.Release(it->second);
         }
@@ -417,6 +422,7 @@ void NiXBoxTexturePipeline::UpdateEffects(const ni::NiDynamicEffectState* e) {  
             ++clippedLightCount_;
         }
     }
+#ifndef FUT_VITA
     for (const auto& t : e->projectedShadows) {
         if (!t->clippingPlaneEnabled) {
             if (shadowCount_ < 8 && EffectStage(*t, shadows_[shadowCount_])) ++shadowCount_;
@@ -425,6 +431,7 @@ void NiXBoxTexturePipeline::UpdateEffects(const ni::NiDynamicEffectState* e) {  
             ++clippedShadowCount_;
         }
     }
+#endif
     if (e->environmentMap) envOn_ = EffectStage(*e->environmentMap, envStage_);
     if (e->fogMap) fogOn_ = EffectStage(*e->fogMap, fogStage_);
 }
@@ -435,6 +442,8 @@ bool NiXBoxTexturePipeline::EffectStage(ni::NiTextureEffect& e, Stage& st) {   /
     // (the texture manager's vf10 type 0xE: a cube map: not used by this effect kind; L)
     st.tci = 1;
 #ifdef FUT_VITA
+    if(const auto* texture=dynamic_cast<const ni::NiTexture*>(e.sourceTextureObj.Get());
+       texture&&vita_shadow::Texture(texture->name))return false;
     st.ttf=0;st.matrix={};
     if(e.coordGenType!=0&&e.coordGenType!=2){
         vita_diag::Error("texture_effect","projector","unsupported_coordinate_generator",int(e.coordGenType));return false;
@@ -670,9 +679,9 @@ void NiXBoxTexturePipeline::SetOps(Stage* st, bool later) {   // orig: 0x00162A5
 }
 
 u32 NiXBoxTexturePipeline::BuildPasses(const ni::NiPropertyState& props, const ni::NiDynamicEffectState* effects,
-                                       u32 sets) {   // orig: 0x00159EE0 (mgr +8 vf08)
+                                       u32 sets, const ni::NiBound* receiver) {
     NiXBoxTexturePipeline& o = Obj();
-    return o.screenTexture_ ? o.BuildScreenTexturePasses(props, sets) : o.BuildDefaultPasses(props, effects, sets);
+    return o.screenTexture_ ? o.BuildScreenTexturePasses(props, sets) : o.BuildDefaultPasses(props, effects, sets, receiver);
 }
 
 // orig: 0x00160300 (vtable 0x002ABE50 vf08): 0x001643F0's simple path without the effects; no world transform for
@@ -704,7 +713,7 @@ u32 NiXBoxTexturePipeline::BuildScreenTexturePasses(const ni::NiPropertyState& p
 }
 
 u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
-                                              const ni::NiDynamicEffectState* effects, u32 sets) {   // orig: 0x001643F0
+                                              const ni::NiDynamicEffectState* effects, u32 sets, const ni::NiBound* receiver) {
     ResetPasses();
     bool flag4 = true;
     UpdateEffects(effects);
@@ -713,7 +722,14 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
     static const ni::NiTexturingProperty kNone;
     if (!tex) tex = &kNone;
     auto map = [tex](u32 slot) -> const ni::NiTexturingProperty::Map* {
-        return tex->HasMap(slot) ? &tex->maps[slot] : nullptr;
+        if(!tex->HasMap(slot))return nullptr;
+#ifdef FUT_VITA
+        if(slot){
+            const auto* texture=static_cast<const ni::NiTexture*>(tex->maps[slot].textureObj.Get());
+            if(texture&&vita_shadow::Texture(texture->name))return nullptr;
+        }
+#endif
+        return &tex->maps[slot];
     };
     const auto* baseMap = map(0);
     applyMode_ = tex->applyMode;
@@ -775,42 +791,13 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
             AddToPass(d, 1, 1);
             SetOps(d, false);
         }
+#ifdef FUT_VITA
+        (void)receiver;
+        const bool instance=vita_perf::worldPass&&vita_perf::modelLighting;
+#else
         // the projected shadows, only without blending (bit 0) and alpha test (bit 9) of the property state's alpha
         const auto* alpha = static_cast<const ni::NiAlphaProperty*>(props.slot[ni::NiPropertyState::kAlpha].Get());
         const u32 af = alpha ? alpha->flags : 0;
-#ifdef FUT_VITA
-        // Xbox can combine four stages. This backend submits two. A clipped
-        // projector needs BOTH its shadow texture and its additive clip mask;
-        // never append an extra projector to that pair or silently drop it.
-        static const bool disableProjectedShadows=vita_bench::HasFile("ux0:data/futurama/no_projected_shadows");
-        static unsigned shadowReports=0;
-        const bool haveShadows=shadowCount_||clippedShadowCount_;
-        if(haveShadows&&shadowReports<12){
-            ++shadowReports;
-            std::fprintf(stderr,"[shadow][CPU/GPU bottleneck unknown] frame=%u clipped=%u plain=%u enabled=%d alpha_flags=0x%X mode=dedicated_2_sampler\n",
-                vita_diag::frame,clippedShadowCount_,shadowCount_,int(!disableProjectedShadows),af);
-        }
-        if(haveShadows&&!disableProjectedShadows&&!(af&0x201)){
-            flag4=false;
-            for(u32 k=0;k<clippedShadowCount_;++k){
-                NewPass();
-                auto& shadow=clippedShadows_[k];auto& clip=shadowClippers_[k];
-                shadow.type=2;clip.type=0;
-                Pass* p=PassWithRoom(2,2);
-                if(p&&AddStages(*p,&shadow,&clip,true)==3){
-                    SetPassAlpha(*p);SetOps(&shadow,false);SetOps(&clip,false);
-                }else vita_diag::Error("shadow","clipped","pair_not_allocated");
-            }
-            for(u32 k=shadowCount_;k>0;--k){
-                NewPass();
-                auto& shadow=shadows_[k-1];shadow.type=2;
-                if(AddToPass(&shadow,1,1))SetOps(&shadow,false);
-                else vita_diag::Error("shadow","plain","pass_not_allocated");
-            }
-            // Keep subsequent effects out of the final shadow pass.
-            if(envOn_||glow||fogOn_)NewPass();
-        }
-#else
         u32 unclipped = shadowCount_;
         if ((unclipped != 0 || clippedShadowCount_ != 0) && !((af >> 9) & 1) && !(af & 1)) {
             const u32 room = 4;                       // max(DAT_002D8674, DAT_002D8670)
@@ -851,7 +838,15 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
             }
         }
 #endif
+        // Test per receiver: neighbouring room geometry can share effects_.
+        // The secondary sphere stage has no generated UVs on this backend.
+#ifdef FUT_VITA
+        const bool skipSphere=(vita_perf::unshaded||(instance && !vita_shadow::characterSphereMap)) &&
+            effects && effects->environmentMap && effects->environmentMap->coordGenType==2;
+        if (envOn_ && !skipSphere) {
+#else
         if (envOn_) {                                 // the environment map (with the gloss map)
+#endif
             const auto* bumpMap = map(5);
             Stage* bump = nullptr;
             u32 need = glossMap ? 2 : 1;
@@ -889,7 +884,14 @@ u32 NiXBoxTexturePipeline::BuildDefaultPasses(const ni::NiPropertyState& props,
             AddToPass(glow, 1, 1);
             SetOps(glow, false);
         }
+#ifdef FUT_VITA
+        // Shared effect states may also serve static room geometry.
+        const bool skipFogSphere=(instance||vita_perf::unshaded)&&effects&&
+            effects->fogMap&&effects->fogMap->coordGenType==2;
+        if (fogOn_&&!skipFogSphere) {
+#else
         if (fogOn_) {                                 // the fog map: a pass of its own
+#endif
             if (current_ != 0) NewPass();
             AddToPass(&fogStage_, 1, 1);
             SetOps(&fogStage_, false);

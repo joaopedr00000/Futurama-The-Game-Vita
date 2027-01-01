@@ -192,6 +192,9 @@ target_include_directories(fut_core PRIVATE src)
 if(FUT_VITA)
     include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
     target_sources(fut_core PRIVATE src/platform/vita/CpuKernels.c)
+    # Preserve NaNs, collision thresholds and animation time in game code.
+    # Keep scalar tails and NEON groups in the same evaluation order for UV projections.
+    set_source_files_properties(src/platform/vita/CpuKernels.c PROPERTIES COMPILE_OPTIONS "-ffast-math;-fno-associative-math;-ffp-contract=off")
     add_executable(fut_vita
         app/game/VitaMain.cpp
         src/platform/sdl/SdlSoundBackend.cpp
@@ -226,7 +229,7 @@ if(FUT_VITA)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.39 NAME "Futurama Vita (30 FPS test)"
+        VERSION 00.55 NAME "Futurama Vita"
         FILE assets/vita/prompts/cross.png prompts/cross.png
              assets/vita/prompts/circle.png prompts/circle.png
              assets/vita/prompts/square.png prompts/square.png
@@ -259,7 +262,7 @@ if(FUT_VITA)
         list(APPEND lab_inputs "${asset}")
     endforeach()
     add_custom_command(OUTPUT "${lab_sfo}"
-        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.39 -s TITLE_ID=FUTL00001
+        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.55 -s TITLE_ID=FUTL00001
                 "Futurama Vita AI Lab" "${lab_sfo}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
         VERBATIM)
@@ -271,6 +274,22 @@ if(FUT_VITA)
                 "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
         VERBATIM)
     add_custom_target(futurama_lab_package ALL DEPENDS "${lab_vpk}")
+    # Optional human-controlled build: same executable, separate packaged mode.
+    set(manual_sfo "${CMAKE_CURRENT_BINARY_DIR}/futurama-manual-param.sfo")
+    set(manual_vpk "${CMAKE_CURRENT_BINARY_DIR}/Futurama-Vita-lab-manual.vpk")
+    set(manual_marker "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/lab.manual")
+    add_custom_command(OUTPUT "${manual_vpk}"
+        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.55 -s TITLE_ID=FUTL00001
+                "Futurama Vita LAB" "${manual_sfo}"
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${manual_vpk}.tmp"
+        COMMAND "${VITA_PACK_VPK}" ${lab_args} -a "${manual_marker}=lab.manual"
+                -s "${manual_sfo}" -b "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin" "${manual_vpk}.tmp"
+        COMMAND "${CMAKE_COMMAND}" -E rename "${manual_vpk}.tmp" "${manual_vpk}"
+        DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin" ${lab_inputs} "${manual_marker}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        VERBATIM)
+    add_custom_target(futurama_manual_package DEPENDS "${manual_vpk}")
+    add_dependencies(futurama_manual_package futurama_lab_package)
     # Serialize packaging and ensure the common SELF target has finished.
     if(TARGET Futurama-Vita-experimental.vpk-vpk)
         add_dependencies(futurama_lab_package Futurama-Vita-experimental.vpk-vpk)

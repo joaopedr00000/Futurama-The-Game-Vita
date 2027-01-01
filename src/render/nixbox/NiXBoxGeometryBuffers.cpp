@@ -5,6 +5,7 @@
 #include "platform/vita/CpuKernels.h"
 #include "platform/vita/PackWorker.h"
 #include "platform/vita/Diagnostics.h"
+#include "platform/vita/FrameBudget.h"
 #include <psp2/io/stat.h>
 #endif
 
@@ -382,11 +383,18 @@ NiVBChip* PackVertices(xd3d::XD3DDevice& d3d, u32 frame, ni::NiGeometryData& dat
 #ifdef FUT_VITA
     // Fuse the engine's interleaved mesh writes per vertex; disjoint destination
     // ranges, no graphics calls or refcount changes on the worker.
-    if(skin&&skin->deformFrame!=frame){
+    // Clones share modelData (and thus the vertex buffer) but not a pose.
+    // An intervening clone can replace the bytes within the same frame.
+    const bool flat=vita_perf::worldPass&&vita_perf::modelLighting;
+    if(skin&&(isNew||skin->deformFrame!=frame||rd->packedSkin!=skin||(rd->positionsOnly&&!flat))){
         skin->deformFrame=frame;
-        SkinDeform(*skin,verts,normals,count,dest,normals?dest+l.normalOffset:nullptr,l.stride);
+        rd->packedSkin=skin;
+        rd->positionsOnly=flat;
+        if(flat)normals=nullptr;
+        SkinDeform(*skin,verts,normals,count,dest,normals?dest+l.normalOffset:nullptr,l.stride,rd);
         if(!isNew)return chip;
     }
+    if(!skin){rd->packedSkin=nullptr;rd->positionsOnly=false;}
     std::array<const void*,kMaxTextureSets> uv{};
     for(u32 s=0;s<sets;++s)if(data.uvs.size()>=size_t(s+1)*count)uv[s]=&data.uvs[size_t(s)*count];
     auto pack=[&](unsigned first,unsigned end){
@@ -407,7 +415,7 @@ NiVBChip* PackVertices(xd3d::XD3DDevice& d3d, u32 frame, ni::NiGeometryData& dat
             }
         }
     };
-    vita_cpu::EnginePool().Execute(count,pack,vita_cpu::WorkKind::Geometry,512,128);
+    vita_cpu::EnginePool().Execute(count,pack,vita_cpu::WorkKind::Geometry,192,96);
 #else
     if (!skin) {
         StridedCopy(dest, verts, l.stride, 12, count);
@@ -488,13 +496,17 @@ xd3d::Resource* CreateIndexBuffer(xd3d::XD3DDevice& d3d, const u16* indices, u32
         if (!ib) return nullptr;
         size = bytes;
     }
+#ifdef FUT_VITA
+    d3d.BeforeWrite(ib);
+    ib->boundedIndices=0;
+#endif
     if (bytes) std::memcpy(ib->data.data(), indices, std::min<size_t>(bytes, ib->data.size()));
     return ib;
 }
 
 // ---- skinning ---------------------------------------------------------------------------------------------------
 void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, const ni::NiPoint3* normals, u32 count,
-                u8* pos, u8* nrm, u32 stride) {      // orig: 0x0014F7A0
+                u8* pos, u8* nrm, u32 stride, [[maybe_unused]] NiGeometryBufferData* buffers) {
 #ifdef FUT_VITA
     VD_SCOPE(Skin);
 #endif
@@ -505,43 +517,68 @@ void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, co
     const bool withNormals = normals && nrm;
 #ifdef FUT_VITA
     static const bool fast=[](){SceIoStat st{};return sceIoGetstat("ux0:data/futurama/precise_skin",&st)<0;}();
-#endif
-#ifdef FUT_VITA
     // Each lane owns a contiguous vertex range. Bones are visited in the
     // original order within that range, so overlapping weights never race.
     auto& pool=vita_cpu::EnginePool();
-    if(fast&&pool.Count()&&count>=384&&sd->bones.size()<=128){
-        struct BoneJob {const ni::NiSkinData::Weight* weights=nullptr;unsigned count=0;float s[9]{},r[9]{},t[3]{};};
-        std::array<BoneJob,128> jobs{};
-        unsigned used=0,total=0;
+    unsigned total=0;
+    if(fast&&buffers&&pool.Count()&&pool.Count()<=2&&count>=128&&sd->bones.size()<=128){
+        // Choose the serial path before composing any matrices.
+        for(size_t b=0;b<sd->bones.size()&&b<skin.bones.size()&&total<192;++b)
+            if(skin.bones[b])total+=std::min<u32>(sd->bones[b].vertexCount,u32(sd->bones[b].weights.size()));
+    }
+    if(total>=192){
+        // Weights are immutable after NiSkinData::LoadBinary. Clones can
+        // share their ranges, but each pose needs its own bone matrices.
+        if(!buffers->skinWork)buffers->skinWork=std::make_unique<NiGeometryBufferData::SkinWork>();
+        auto& work=*buffers->skinWork;
+        const unsigned lanes=pool.Count()+1;
+        if(work.data.Get()!=sd||work.vertices!=count||work.lanes!=lanes){
+            work.data=skin.skinData;
+            work.vertices=count;work.lanes=lanes;
+            work.ranges.resize(sd->bones.size());
+            for(size_t b=0;b<sd->bones.size();++b){
+                const auto& bone=sd->bones[b];
+                work.ranges[b]=vita_cpu::SplitWeights(bone.weights.data(),
+                    std::min<u32>(bone.vertexCount,u32(bone.weights.size())),count,lanes);
+            }
+        }
+        struct BoneJob {const ni::NiSkinData::Weight* weights;const vita_cpu::WeightRanges* ranges;
+                        float s[9],r[9],t[3];};
+        std::array<BoneJob,128> jobs;
+        unsigned used=0;
         for(size_t b=0;b<sd->bones.size();++b){
             const auto& bone=sd->bones[b];
             const auto* node=b<skin.bones.size()?skin.bones[b]:nullptr;
-            if(!node)continue;
+            if(!node||!bone.vertexCount||bone.weights.empty())continue;
             const auto t=ni::Compose(ni::Compose(toSkin,node->world),bone.skinToBone);
             auto& j=jobs[used++];
-            j.weights=bone.weights.data();j.count=std::min<u32>(bone.vertexCount,u32(bone.weights.size()));total+=j.count;
+            j.ranges=&work.ranges[b];
+            j.weights=bone.weights.data();
             for(int r=0;r<3;++r)for(int col=0;col<3;++col){
                 j.r[r*3+col]=t.rotate.m[r][col];j.s[r*3+col]=j.r[r*3+col]*t.scale;}
             j.t[0]=t.translate.x;j.t[1]=t.translate.y;j.t[2]=t.translate.z;
         }
-        if(total>=768){
-            const unsigned lanes=pool.Count()+1;
-            if(withNormals)(void)FastSqrtTable();
-            auto deform=[&](unsigned a,unsigned b){
-                for(unsigned lane=a;lane<b;++lane){
-                    const unsigned first=count*lane/lanes,end=count*(lane+1)/lanes;
-                    for(unsigned i=first;i<end;++i){std::memset(pos+size_t(i)*stride,0,12);if(withNormals)std::memset(nrm+size_t(i)*stride,0,12);}
-                    for(unsigned i=0;i<used;++i){const auto& j=jobs[i];
-                        fut_skin_bone_range(vertices,withNormals?normals:nullptr,count,j.weights,j.count,
-                            sizeof(ni::NiSkinData::Weight),offsetof(ni::NiSkinData::Weight,weight),
-                            j.s,j.r,j.t,pos,withNormals?nrm:nullptr,stride,first,end);
-                    }
-                    if(withNormals)FastNormalize(nrm+size_t(first)*stride,end-first,stride);
+        if(withNormals)(void)FastSqrtTable();
+        auto deform=[&](unsigned a,unsigned b){
+            for(unsigned lane=a;lane<b;++lane){
+                const unsigned first=count*lane/lanes,end=count*(lane+1)/lanes;
+                for(unsigned i=first;i<end;++i){
+                    std::memset(pos+size_t(i)*stride,0,12);
+                    if(withNormals)std::memset(nrm+size_t(i)*stride,0,12);
                 }
-            };
-            pool.Execute(lanes,deform,vita_cpu::WorkKind::Skin,2,1);return;
-        }
+                for(unsigned i=0;i<used;++i){
+                    const auto& j=jobs[i];
+                    const auto span=(*j.ranges)[lane];
+                    if(!span.end)continue;
+                    fut_skin_bone_range(vertices,withNormals?normals:nullptr,count,j.weights+span.first,span.end-span.first,
+                        sizeof(ni::NiSkinData::Weight),offsetof(ni::NiSkinData::Weight,weight),
+                        j.s,j.r,j.t,pos,withNormals?nrm:nullptr,stride,first,end);
+                }
+                if(withNormals)FastNormalize(nrm+size_t(first)*stride,end-first,stride);
+            }
+        };
+        pool.Execute(lanes,deform,vita_cpu::WorkKind::Skin,2,1);
+        return;
     }
 #endif
     auto at = [stride](u8* base, u32 v) { return reinterpret_cast<f32*>(base + size_t(v) * stride); };

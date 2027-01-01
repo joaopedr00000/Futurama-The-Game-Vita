@@ -4,6 +4,10 @@
 // outline screen polygons 0x0013D440 / 0x0013E3F0 / 0x0013CEF0 / 0x0013C7E0 (renderer_lighting_port.md 8.2,
 // renderer_plan.md 16). The x87 evaluation order is the original's (double intermediates, F() at the stores).
 #include "engine/ni/NiCull.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#include "platform/vita/CpuKernels.h"
+#endif
 
 #include "core/CrtQsort.h"
 #include "engine/ni/NiMath.h"
@@ -349,6 +353,10 @@ void NiOutline::OnVisible(NiCullPass& pass) {         // orig: 0x0013E8D0
     }
     CollectGeometry();                                // 0x0013D8D0
     ApplyExtraData();                                 // 0x0013CA40
+#ifdef FUT_VITA
+    // Preserve the order and visibility side effects of both child loops.
+    const bool skip = vita_perf::SkipOutline(worldBound, pass.camera.world.translate);
+#endif
     // the children that are not listed first (the list is walked alongside: no bounds test in the original)
     size_t k = 0;
     for (size_t i = 0; i < children_.size(); ++i) {   // (+0xCC re-read)
@@ -357,6 +365,19 @@ void NiOutline::OnVisible(NiCullPass& pass) {         // orig: 0x0013E8D0
         if (k < geometry.size() && c == geometry[k].Get()) ++k;
         else pass.Cull(c);                            // 0x00101AC0
     }
+#ifdef FUT_VITA
+    if (skip) {
+        ++vita_perf::outlineSkipped;
+        k = 0;
+        for (const auto& child : children_) {
+            if (child && k < geometry.size() && child.Get() == geometry[k].Get()) {
+                ++k;
+                pass.Cull(child.Get());
+            }
+        }
+        return;
+    }
+#endif
     const size_t count = data->lists.size();          // +0x24
     if (g_scratch.size() < count) {                   // (signed compare with DAT_0030F724)
         g_scratch.assign(count, NiPoint3{});          // new(12 n) (0x00011740 / 0x000114B0: not initialised, L: 0)
@@ -392,6 +413,14 @@ void WriteOutlineWorldVertices(const NiGeometry& g, NiPoint3* out) {   // orig: 
     const auto& M = Ms.m;
     const NiPoint3& T = g.world.translate;
     const s32 n = d->vertexCount;                     // (data +8)
+#ifdef FUT_VITA
+    if (vita_perf::budget.optimized) {
+        static_assert(sizeof(NiPoint3) == 12);
+        const float translation[] = {T.x, T.y, T.z};
+        fut_outline_world(d->vertices.data(), out, std::min<size_t>(n, d->vertices.size()), M, translation);
+        return;
+    }
+#endif
     // The unrolled loop (4 vertices a step while 4 remain) groups the sums differently per slot; the rest loop again.
     const s32 unrolled = n / 4 * 4;
     for (s32 i = 0; i < n && i < static_cast<s32>(d->vertices.size()); ++i) {

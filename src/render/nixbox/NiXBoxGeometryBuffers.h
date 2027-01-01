@@ -14,6 +14,9 @@
 #include "engine/ni/NiObjects.h"
 #include "engine/ni/NiRenderer.h"
 #include "render/xd3d/XD3DDevice.h"
+#ifdef FUT_VITA
+#include "platform/vita/SkinRanges.h"
+#endif
 
 #include <functional>
 #include <map>
@@ -67,6 +70,16 @@ struct NiVBSet {
 
 // orig: NiGeometryBufferData (0x40 bytes, ctor 0x00146110): the renderer's data of a geometry data (+0x30).
 struct NiGeometryBufferData : ni::NiGeometryRendererData {
+#ifdef FUT_VITA
+    const ni::NiSkinInstance* packedSkin=nullptr;
+    bool positionsOnly=false;
+    struct SkinWork {
+        ni::NiPointer<ni::NiSkinData> data;
+        unsigned vertices=0,lanes=0;
+        std::vector<vita_cpu::WeightRanges> ranges;
+    };
+    std::unique_ptr<SkinWork> skinWork;
+#endif
     ~NiGeometryBufferData() override;                 // orig: renderer vfE8 0x00146F30 -> manager vf24 0x0015C760
     u32 flags = 0;                                    // +0x04: bit 0 static, bit 23 normals, bits 24-31 texture sets
     NiXBoxGeometryGroup* group = nullptr;             // +0x08
@@ -158,6 +171,6 @@ xd3d::Resource* CreateIndexBuffer(xd3d::XD3DDevice& d3d, const u16* indices, u32
 // orig: 0x0014F7A0 (thiscall on the skin instance): the software deform of the data's positions (and normals when
 // both exist) into the vertex buffer: sum over the bones of weight * (skin-to-world of the bone)(v).
 void SkinDeform(const ni::NiSkinInstance& skin, const ni::NiPoint3* vertices, const ni::NiPoint3* normals, u32 count,
-                u8* pos, u8* nrm, u32 stride);
+                u8* pos, u8* nrm, u32 stride, NiGeometryBufferData* buffers=nullptr);
 
 }  // namespace fut::render::nixbox

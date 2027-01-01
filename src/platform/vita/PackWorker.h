@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <initializer_list>
 namespace fut::vita_cpu {
-// Game-thread-owned pool: workers process only independent numeric ranges.
+// Single-producer pool. SDL uses its own instance, never the game pool.
 // No allocation, game scripts, resource ownership, GL, or nested dispatch on workers.
 enum class WorkKind : unsigned { Draw, Geometry, Skin, Audio, Count };
 struct WorkStats {
@@ -55,12 +55,12 @@ class PackWorker {
         if(l.done>=0)sceKernelDeleteSema(l.done);
         l.work=l.done=-1;
     }
-    bool StartLane(int mask){
+    bool StartLane(int mask,bool mixer){
         auto& l=lanes[workers];l.owner=this;
         l.work=sceKernelCreateSema("fut_engine_work",0,0,1,nullptr);
         l.done=sceKernelCreateSema("fut_engine_done",0,0,1,nullptr);
         if(l.work<0||l.done<0){Cleanup(l);return false;}
-        l.thread=sceKernelCreateThread("fut_engine_worker",Entry,0x10000100,0x10000,0,mask,nullptr);
+        l.thread=sceKernelCreateThread(mixer?"fut_voice_mix":"fut_engine_worker",Entry,0x10000100,0x10000,0,mask,nullptr);
         if(l.thread<0){Cleanup(l);return false;}
         auto* ptr=&l;
         if(sceKernelStartThread(l.thread,sizeof ptr,&ptr)<0){
@@ -71,17 +71,21 @@ public:
     std::array<WorkStats,unsigned(WorkKind::Count)> stats{};
     unsigned Count() const{return workers;}
     SceUID ThreadId(unsigned i)const{return i<workers?lanes[i].thread:-1;}
-    bool Start(int mask){
+    bool Start(int mask,bool mixer=false){
         if(started)return workers!=0;started=true;
-        for(int bit:{0x20000,0x40000})if(mask&bit)StartLane(bit);
-        std::fprintf(stderr,"[engine][pool] workers=%u mask=0x%X\n",workers,mask);
+        for(int bit:{0x20000,0x40000})if(mask&bit)StartLane(bit,mixer);
+        std::fprintf(stderr,"[engine][pool] mixer=%d workers=%u mask=0x%X\n",int(mixer),workers,mask);
         return workers!=0;
     }
     template<class F> void Execute(unsigned n,F& f,WorkKind kind=WorkKind::Draw,unsigned threshold=512,unsigned grain=128){
         auto& s=stats[unsigned(kind)];
         if(!workers||n<threshold||n<2){++s.serial;f(0,n);return;}
-        chunk=std::max(1u,std::min(grain,(n+workers)/(workers+1)));
-        const unsigned active=std::min(workers,(n-1)/chunk);
+        // Keep small batches on core 1 plus the producer; core 2 can be
+        // processing a live audio block and would delay a short barrier.
+        const unsigned available=((kind==WorkKind::Draw||kind==WorkKind::Geometry)&&n<512)
+            ||kind==WorkKind::Audio ? 1u : workers;
+        chunk=std::max(1u,std::min(grain,(n+available)/(available+1)));
+        const unsigned active=std::min(available,(n-1)/chunk);
         job=&f;last=n;next.store(0,std::memory_order_relaxed);
         run=[](void* p,unsigned a,unsigned b){(*static_cast<F*>(p))(a,b);};
         unsigned signaled=0;

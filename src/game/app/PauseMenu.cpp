@@ -16,6 +16,9 @@
 
 #include "engine/ni/NiCull.h"
 #include "engine/ni/NiRenderer.h"
+#ifdef FUT_VITA
+#include "platform/vita/FrameBudget.h"
+#endif
 
 #include <bit>
 #include <cstdio>
@@ -221,6 +224,18 @@ void PauseMenu::SetOverlayAlpha(f32 a) {              // (+0x40)->GetProperty(3)
 }
 
 void PauseMenu::Draw() {                              // orig: 0x000A8320
+#ifdef FUT_VITA
+    // The pause NIF has its own two point lights and animated alpha.
+    // Keep the scene, labels and confirmation dialog on the menu path.
+    vita_perf::FlagScope menu(vita_perf::frontendPass);
+    vita_perf::FlagScope pause(vita_perf::pausePass);
+    ++vita_perf::pauseFrames;
+    struct RestoreOutline {
+        u32 saved=ni::g_outlineMode;
+        ~RestoreOutline(){ni::g_outlineMode=saved;}
+    } restore;
+    ni::g_outlineMode=0;
+#endif
     // each panel's scene node at its animation time: (+0xC)->Update(+0x18, 1) of +0x18, +0x1C, +0x20
     if (main.node) main.node->UpdateDownwardPass(main.t, true);
     if (load->node) load->node->UpdateDownwardPass(load->t, true);
@@ -232,7 +247,11 @@ void PauseMenu::Draw() {                              // orig: 0x000A8320
     if (camera && camera->renderer) camera->renderer->ClearBuffer(nullptr, 4);   // (+0x48)+0x1A8 vf44(0, 4): the z
     if (camera) ni::VisitForCulling(*camera, root.Get());   // (+0x48)->Click (+0x15C = the root)
     if (labels) labels->Update();                     // (+0x14) 0x00025700
-    if (main.confirm == 1 || app.memoryCards->dialog.Animating())   // (+0x18)+0x2C; 0x000E3020
+    if (
+#ifdef FUT_VITA
+        !app.memoryCards->running &&
+#endif
+        (main.confirm == 1 || app.memoryCards->dialog.Animating()))   // (+0x18)+0x2C; 0x000E3020
         app.memoryCards->dialog.Draw();               // ((App+0xF4)+0x10) 0x000E33A0
     ++draws;                                          // +4
 }

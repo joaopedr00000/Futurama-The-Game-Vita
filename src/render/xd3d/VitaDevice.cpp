@@ -1,11 +1,15 @@
 // Experimental hardware backend for the original XD3DDevice stream.
 // The public class name is retained for the PC ABI; this file contains no D3D11 code.
 #include "render/xd3d/D3D11Device.h"
+#include "render/xd3d/VitaDrawPacket.h"
+#include "render/xd3d/VitaLighting.h"
+#include "platform/vita/DrawQueue.h"
 #include "platform/vita/Diagnostics.h"
 #include "platform/vita/CpuProfile.h"
 #include "platform/vita/PackWorker.h"
 #include "platform/vita/BenchmarkConfig.h"
 #include "platform/vita/CharacterShadow.h"
+#include "platform/vita/FrameBudget.h"
 #include "platform/vita/CpuKernels.h"
 #include "platform/vita/RenderEpoch.h"
 #include <psp2/io/stat.h>
@@ -159,6 +163,9 @@ bool DecodeXboxTexels(const Resource& r, DecodedTexture& out) {
 
 }
 struct D3D11Device::Impl {
+    u64 drawWaitUs=0;
+    unsigned queuedDraws=0;
+    bool queueEnabled=false,pending=false;
     struct Tex { GLuint id=0, fbo=0, depth=0; u32 rev=~0u; GLenum wrapS=0,wrapT=0,minFilter=0,magFilter=0; };
     std::unordered_map<Resource*,Tex> tex;
     // vitaGL copies count*stride separately for every client attribute.
@@ -171,7 +178,9 @@ struct D3D11Device::Impl {
     struct PackSlot {
         Packed p;
         Resource* src=nullptr;
+        u32 sourceRevision=0;
         std::array<u32,16> key{};
+        LightingKey lightKey;
         std::vector<u8> original;
         GLuint vbo=0;
         unsigned stable=0, vboBytes=0;
@@ -179,7 +188,9 @@ struct D3D11Device::Impl {
         std::array<size_t,5> offsets{};
     };
     Packed scratch;
-    std::array<PackSlot,352> packCache;
+    // The Stage2 capture has bursts of ~800 meshes per frame. Keep small
+    // meshes separate and limit the largest menu meshes to eight entries.
+    std::array<PackSlot,512+128+64+8> packCache;
     u32 cacheClock=0;
     struct IndexSlot {
         const u16* address=nullptr;
@@ -189,6 +200,8 @@ struct D3D11Device::Impl {
     std::array<IndexSlot,128> indexCache;
     unsigned indexHits=0,indexMisses=0,vboHits=0,vboUploads=0,vboBytes=0;
     bool useVbo=true,useIndexCache=true;
+    unsigned frameUploads=0;
+    u64 previousSwap=0,previousInterval=0;
     GLuint arrayBuffer=0;
     void BindArray(GLuint id){
         if(arrayBuffer!=id){glBindBuffer(GL_ARRAY_BUFFER,id);arrayBuffer=id;for(auto& x:pointerKnown)x=false;}
@@ -197,15 +210,16 @@ struct D3D11Device::Impl {
         if(s.vbo){BindArray(0);glDeleteBuffers(1,&s.vbo);s.vbo=0;vboBytes-=s.vboBytes;s.vboBytes=0;}
         s.stable=0;
     }
-    GLuint RetainVbo(PackSlot& s,unsigned n,bool lit,bool tc,bool second){
+    GLuint RetainVbo(PackSlot& s,unsigned n,bool lit,bool tc,bool second,bool uniform){
         if(s.vbo){++vboHits;return s.vbo;}
-        if(!useVbo||++s.stable<2)return 0;
-        const size_t sizes[]={size_t(n)*12,size_t(n)*16,lit?size_t(n)*12:0,tc?size_t(n)*8:0,second?size_t(n)*8:0};
+        if(!useVbo||n<48||++s.stable<6||frameUploads>=2)return 0;
+        const size_t sizes[]={size_t(n)*12,uniform?0:size_t(n)*16,lit?size_t(n)*12:0,tc?size_t(n)*8:0,second?size_t(n)*8:0};
         const void* parts[]={s.p.positions3.data(),s.p.colors.data(),s.p.normals.data(),s.p.uv.data(),s.p.uv1.data()};
         size_t bytes=0;for(unsigned i=0;i<5;++i){s.offsets[i]=bytes;bytes+=sizes[i];}
         // Keep a small bounded retained GPU cache. Allocate without copying,
         // then check the mapping before touching it (even on speedhack builds).
-        if(vboBytes+bytes>3*1024*1024 || vglMemFree(VGL_MEM_VRAM)+vglMemFree(VGL_MEM_RAM)<8*1024*1024+bytes)return 0;
+        if(vboBytes+bytes>6*1024*1024 || vglMemFree(VGL_MEM_VRAM)<12*1024*1024+bytes)return 0;
+        ++frameUploads;
         GLuint id=0;glGenBuffers(1,&id);if(!id)return 0;
         BindArray(id);glBufferData(GL_ARRAY_BUFFER,GLsizei(bytes),nullptr,GL_STATIC_DRAW);
         void* ptr=glMapBuffer(GL_ARRAY_BUFFER,GL_WRITE_ONLY);
@@ -234,6 +248,9 @@ struct D3D11Device::Impl {
     std::array<u32,25> rasterKey{};
     bool stateCache=true;
     bool batchAllowed=false, batch=false;
+    bool constantColorUsed=false;
+    float lastColor[4]{};
+    bool colorKnown=false;
     bool matrixCache=true;
     unsigned externalSeen=0, stateHits=0,stateWrites=0,matrixHits=0,matrixWrites=0;
     int client[5]={-1,-1,-1,-1,-1};
@@ -275,12 +292,16 @@ struct D3D11Device::Impl {
         glActiveTexture(GL_TEXTURE0);glClientActiveTexture(GL_TEXTURE0);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);glDisableClientState(GL_NORMAL_ARRAY);
         glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_VERTEX_ARRAY);
+        colorKnown=false;
+        if(constantColorUsed){glColor4f(1,1,1,1);constantColorUsed=false;}
         glBindBuffer(GL_ARRAY_BUFFER,0);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);arrayBuffer=0;
         for(auto& x:client)x=-1;
         for(auto& x:pointerKnown)x=false;
         textureEnabled[0]=textureEnabled[1]=-1;boundTex[0]=boundTex[1]=~GLuint(0);
     }
     void InvalidateState(){
+        unitZeroKnown=false;
+        colorKnown=false;
         InvalidateRaster();
         viewportValid=depthValid=projectionValid=modelValid=fogValid=false;
         lightingState=-1;
@@ -298,7 +319,8 @@ struct D3D11Device::Impl {
     GLuint boundFbo=~GLuint(0);
     unsigned fboHits=0,fboMisses=0;
     void InvalidateRaster(){rasterValid=false;boundFbo=~GLuint(0);}
-    struct CombinerState { std::array<u32,9> key{};bool valid=false; };
+    bool unitZeroKnown=false;
+    struct CombinerState { std::array<u32,9> key{};bool valid=false;SimpleEnv mode=SimpleEnv::Custom; };
     CombinerState combiner[2];
     unsigned combinerHits=0,combinerMisses=0;
     void SetCombiner(unsigned unit,const u32* ts,u32 factor){
@@ -306,9 +328,22 @@ struct D3D11Device::Impl {
             ts[TSS_ALPHAOP],ts[TSS_ALPHAARG0],ts[TSS_ALPHAARG1],ts[TSS_ALPHAARG2]};
         auto& state=combiner[unit];
         if(state.valid && state.key==key){++combinerHits;return;}
-        Combiner(ts,factor);state.key=key;state.valid=true;++combinerMisses;
+        // Preserve both RGB and alpha without inheriting a previous
+        // GL_COMBINE scale or rewriting its sources for a basic texture.
+        // Simple modes ignore texture factor and unused source operands.
+        const auto mode=SimpleTextureEnv(unit,ts);
+        if(state.valid&&mode!=SimpleEnv::Custom&&mode==state.mode){
+            ++combinerHits;
+            return;
+        }
+        state.mode=mode;
+        switch(mode){
+        case SimpleEnv::Replace:glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);break;
+        case SimpleEnv::Modulate:glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);break;
+        default:Combiner(ts,factor);break;
+        }
+        state.key=key;state.valid=true;++combinerMisses;
     }
-    unsigned shadowMaskDraws=0;
     bool ready=false;
     Resource* screen=nullptr;
     // Offscreen targets keep their own dimensions. Mapping edges independently
@@ -325,16 +360,11 @@ struct D3D11Device::Impl {
     u32 width=960,height=544;
     double scale=1;
     Filter filter=Filter::Linear;
-    void Wrap(Resource* r,GLenum s,GLenum t){
-        auto it=tex.find(r);
-        if(it==tex.end())return;
-        auto& entry=it->second;
+    void Wrap(Tex& entry,GLenum s,GLenum t){
         if(entry.wrapS!=s){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,s);entry.wrapS=s;}
         if(entry.wrapT!=t){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,t);entry.wrapT=t;}
     }
-    void ProjectorFilter(Resource* r,const u32* ts,bool projected){
-        auto it=tex.find(r);if(it==tex.end())return;
-        auto& entry=it->second;
+    void ProjectorFilter(Tex& entry,const u32* ts,bool projected){
         // Base textures retain the existing linear policy. Projectors and
         // the 2x1 clipping mask honor Xbox point/linear, no mip chain.
         const GLenum min=projected&&ts[TSS_MINFILTER]==1?GL_NEAREST:GL_LINEAR;
@@ -342,10 +372,13 @@ struct D3D11Device::Impl {
         if(entry.minFilter!=min){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,min);entry.minFilter=min;}
         if(entry.magFilter!=mag){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,mag);entry.magFilter=mag;}
     }
-    GLuint GetTexture(Resource* r) {
-        if(!r || !r->refs) return 0;
-        if(r->rendered) {boundFbo=~GLuint(0);return Target(r).id;}
+    GLuint GetTexture(Resource* r,Tex*& entry,bool queued) {
+        // Queued textures were validated at submission. The producer fences
+        // the final release; reading its reference count here would race.
+        if(!r || (!queued&&!r->refs)) return 0;
+        if(r->rendered){entry=&Target(r);return entry->id;}
         auto& t=tex[r];
+        entry=&t;
         if(t.id&&t.rev==r->revision) {++vita_diag::hits;return t.id;}
         boundFbo=~GLuint(0);
         t.wrapS=t.wrapT=t.minFilter=t.magFilter=0;
@@ -354,7 +387,15 @@ struct D3D11Device::Impl {
         auto fail=[&](const char* why){vita_diag::Error("texture",r->id.c_str(),why);return GLuint(0);};
         size_t uploaded=0;
         DecodedTexture dt;
-        if(r->format==0x24) {
+        if(r->liquidType!=255){
+            uploaded=size_t(r->width)*r->height*4;
+            if(r->data.size()!=uploaded)return fail("invalid_liquid_surface");
+            const bool first=!t.id;
+            if(first)glGenTextures(1,&t.id);
+            glBindTexture(GL_TEXTURE_2D,t.id);
+            if(first)glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,r->width,r->height,0,GL_RGBA,GL_UNSIGNED_BYTE,r->data.data());
+            else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,r->width,r->height,GL_RGBA,GL_UNSIGNED_BYTE,r->data.data());
+        } else if(r->format==0x24) {
             const u32 w=r->width&~1u,h=r->height;
             if(!w||!h||r->data.size()<size_t(w)*h*2) return fail("invalid_YUY2");
             uploaded=size_t(w)*h*4;
@@ -413,11 +454,12 @@ struct D3D11Device::Impl {
         }
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        t.minFilter=t.magFilter=GL_LINEAR;
         if(!t.id || !vglGetTexDataPointer(GL_TEXTURE_2D))return fail("GPU_storage_missing");
         const auto err=glGetError();if(err!=GL_NO_ERROR){vita_diag::Error("texture",r->id.c_str(),"GL_error_after_upload_or_prior_state",err);}
         ++vita_diag::uploads;vita_diag::uploadBytes+=uploaded;
         if(vita_diag::verbose)std::fprintf(stderr,"[diag][texture] id=%s format=0x%X %ux%u bytes=%u success=1\n",r->id.c_str(),r->format,r->width,r->height,unsigned(uploaded));
-        t.rev=r->revision; return t.id;
+        t.rev=r->revision;r->resident=true;return t.id;
     }
     Tex& Target(Resource* r) {
         auto& t=tex[r];
@@ -456,6 +498,9 @@ struct D3D11Device::Impl {
             i=tex.erase(i);
         }
     }
+    // Destroy first, while the rest of the device is still available.
+    bool portraitClip=false;
+    vita_cpu::DrawQueue<QueuedDraw> queue;
 };
 D3D11Device::D3D11Device():impl_(std::make_unique<Impl>()){}
 D3D11Device::~D3D11Device()=default;
@@ -476,35 +521,53 @@ bool D3D11Device::Init(HWND__*,u32 w,u32 h,std::string& error) {
     }
     std::fprintf(stderr,"[VMEM-bound][pool sample; bottleneck unknown] vitaGL VRAM total=%u free=%u KiB; RAM total=%u free=%u KiB\n",
         unsigned(vglMemTotal(VGL_MEM_VRAM)/1024),unsigned(vglMemFree(VGL_MEM_VRAM)/1024),unsigned(vglMemTotal(VGL_MEM_RAM)/1024),unsigned(vglMemFree(VGL_MEM_RAM)/1024));
-    // The main loop paces 30 FPS; allow the display callback to synchronize each buffer.
+    // Explicit user overrides take priority over automatic display sync.
     SceIoStat flag{};
-    const bool vsync=sceIoGetstat("ux0:data/futurama/vsync",&flag)>=0;
+    auto& policy=vita_perf::syncPolicy;
+    policy.forced=sceIoGetstat("ux0:data/futurama/vsync",&flag)>=0;
+    policy.disabled=sceIoGetstat("ux0:data/futurama/no_vsync",&flag)>=0;
+    const bool vsync=policy.Choose(false,0,0,0);
     vglWaitVblankStart(vsync?GL_TRUE:GL_FALSE);
     impl_->fullPerf=sceIoGetstat("ux0:data/futurama/serial_pack",&flag)<0;
     impl_->cacheEnabled=sceIoGetstat("ux0:data/futurama/no_mesh_cache",&flag)<0;
     impl_->matrixCache=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0 && sceIoGetstat("ux0:data/futurama/legacy_matrices",&flag)<0;
     impl_->batchAllowed=sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
-    impl_->stateCache=sceIoGetstat("ux0:data/futurama/experimental_gl_state",&flag)>=0 && sceIoGetstat("ux0:data/futurama/legacy_gl_state",&flag)<0;
-    impl_->useVbo=sceIoGetstat("ux0:data/futurama/experimental_vbo",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
+    const bool legacy = vita_bench::HasFile("ux0:data/futurama/legacy_render");
+    vita_perf::budget = {!legacy, !legacy && !vita_bench::HasFile("ux0:data/futurama/full_effects")};
+    impl_->stateCache=impl_->batchAllowed && (!legacy || vita_bench::HasFile("ux0:data/futurama/experimental_gl_state"));
+    impl_->useVbo=!legacy&&sceIoGetstat("ux0:data/futurama/no_vbo",&flag)<0;
     impl_->useIndexCache=sceIoGetstat("ux0:data/futurama/experimental_index_cache",&flag)>=0 && sceIoGetstat("ux0:data/futurama/no_index_cache",&flag)<0;
     if(vita_bench::config.enabled)ApplyBenchmarkProfile();
+    std::fprintf(stderr,"[perf] optimized=%d adaptive=%d\n",int(vita_perf::budget.optimized),int(vita_perf::budget.adaptive));
     std::fprintf(stderr,"[perf][compat] state_cache=%d retained_vbo=%d index_cache=%d\n",int(impl_->stateCache),int(impl_->useVbo),int(impl_->useIndexCache));
     std::fprintf(stderr,"[perf][matrix_cache] conservative=%d client_cache=%d\n",int(impl_->matrixCache),int(impl_->stateCache));
     for(unsigned i=0;i<256;++i)impl_->colorLut[i]=float(i)/255.f;
+    if(!legacy&&impl_->fullPerf&&!vita_bench::config.enabled&&vita_cpu::packMask==0x60000&&
+       !vita_bench::HasFile("ux0:data/futurama/serial_render")){
+        impl_->queueEnabled=impl_->queue.Start(this,[](void* p,const QueuedDraw& command){
+            static_cast<D3D11Device*>(p)->SubmitDraw(command.packet,true,
+                command.batch.indices.empty()?nullptr:&command.batch);
+        });
+    }
     const bool parallel=impl_->fullPerf&&impl_->packWorker.Start(vita_cpu::packMask);
-    std::fprintf(stderr,"[perf] vsync=%d parallel_pack=%d worker_mask=0x%X threshold_vertices=512\n",int(vsync),int(parallel),vita_cpu::packMask);
+    std::fprintf(stderr,"[perf] vsync=%d vsync_policy=%s parallel_pack=%d worker_mask=0x%X threshold_vertices=512\n",
+        int(vsync),policy.disabled?"off":policy.forced?"on":"adaptive",int(parallel),vita_cpu::packMask);
     std::fprintf(stderr,"[boot] direct display=%ux%u logical=%ux%u MSAA=off\n",
         w,h,backBuffer()->width,backBuffer()->height);
     impl_->ready=true;return true;
 }
 void D3D11Device::ApplyBenchmarkProfile(){
+    FinishDraws();
     auto& d=*impl_;
     // Drain GPU work before deleting retained buffers and invalidating bindings.
     glFinish();d.ResetClient();d.InvalidateState();
     for(auto& slot:d.packCache){d.DropVbo(slot);slot.src=nullptr;slot.original.clear();}
     for(auto& slot:d.indexCache){slot.address=nullptr;slot.source.clear();slot.rebased.clear();}
     const auto v=vita_bench::config.variant;
-    d.useVbo=v==vita_bench::Variant::Vbo;d.useIndexCache=v==vita_bench::Variant::Index;d.stateCache=v==vita_bench::Variant::State;
+    using V = vita_bench::Variant;
+    const bool optimized = v==V::Full || v==V::Adaptive || v==V::Stress;
+    vita_perf::budget = {optimized, v==V::Adaptive};
+    d.useVbo=v==V::Vbo;d.useIndexCache=v==V::Index;d.stateCache=optimized||v==V::State;
     d.matrixCache=true;d.batchAllowed=true;d.fullPerf=true;d.cacheEnabled=true;
     vglWaitVblankStart(GL_FALSE);
     std::fprintf(stderr,"[CPU-bound][GPU-bound][benchmark profile; bottleneck unknown] retained_vbo=%d index_cache=%d state_cache=%d pack_threshold=%u\n",
@@ -534,66 +597,31 @@ void D3D11Device::LogResources() const {
     for(unsigned k=0;k<6;++k)std::fprintf(stderr,"[diag][resource_ram] type=%s handles=%u live_capacity=%llu dead_capacity=%llu\n",names[k],count[k],(unsigned long long)live[k],(unsigned long long)dead[k]);
     std::fprintf(stderr,"[diag][gpu_objects] texture_cache=%u staging_capacity=%u\n",unsigned(impl_->tex.size()),unsigned(impl_->scratch.positions.capacity()*sizeof(impl_->scratch.positions[0])+impl_->scratch.positions3.capacity()*sizeof(impl_->scratch.positions3[0])+impl_->scratch.colors.capacity()*sizeof(impl_->scratch.colors[0])+impl_->scratch.normals.capacity()*sizeof(impl_->scratch.normals[0])+impl_->scratch.uv.capacity()*sizeof(impl_->scratch.uv[0])+impl_->scratch.uv1.capacity()*sizeof(impl_->scratch.uv1[0])+impl_->indices.capacity()*sizeof(u16)+impl_->rgba.capacity()));
 }
-void D3D11Device::Resize(u32 w,u32 h){impl_->width=w;impl_->height=h;impl_->InvalidateState();}
+void D3D11Device::Resize(u32 w,u32 h){FinishDraws();impl_->width=w;impl_->height=h;impl_->InvalidateState();}
 void D3D11Device::SetFilter(Filter f){impl_->filter=f;}
 void D3D11Device::SetRenderScale(double f){impl_->scale=f>0?f:1;}
 double D3D11Device::RenderScale()const{return impl_->scale;}
 void D3D11Device::SetRenderTarget(Resource* color,Resource* depth){
-    // Character silhouettes are 128x128 rendered textures. Finish that
-    // offscreen scene once before the game uses its texture as a projector.
-    // No per-draw waits and no forced wait on ordinary screen rendering.
-    auto* prior=renderTarget&&renderTarget->parent?renderTarget->parent:renderTarget;
-    auto* next=color&&color->parent?color->parent:color;
-    if(impl_->ready&&prior&&prior!=next&&prior->rendered&&prior->width==128&&prior->height==128){
-        static const bool asyncShadow=vita_bench::HasFile("ux0:data/futurama/shadow_async");
-        if(!asyncShadow){VD_SCOPE(GpuDrainWait);glFinish();}
-        // Capture two real caster masks, once after startup and once later.
-        // Never read back every frame. BMP can be viewed on PC without tools.
-        static unsigned captures=0,lastCapture=0;
-        if(impl_->shadowMaskDraws&&captures<2&&vita_diag::frame>=120&&(!captures||vita_diag::frame-lastCapture>=180)){
-            auto it=impl_->tex.find(prior);
-            if(it!=impl_->tex.end()&&it->second.fbo){
-                static std::array<u8,128*128*4> pixels{};
-                glBindFramebuffer(GL_READ_FRAMEBUFFER,it->second.fbo);
-                const GLenum priorError=glGetError();
-                glReadPixels(0,0,128,128,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
-                const GLenum error=glGetError();
-                unsigned dark=0,borderDark=0,gray=0;
-                for(unsigned y=0;y<128;++y)for(unsigned x=0;x<128;++x){
-                    const auto* p=&pixels[(y*128+x)*4];
-                    const bool d=p[0]<245||p[1]<245||p[2]<245;
-                    dark+=d;gray+=p[0]==p[1]&&p[1]==p[2];
-                    if(x==0||x==127||y==0||y==127)borderDark+=d;
-                }
-                char name[96];std::snprintf(name,sizeof name,"ux0:data/futurama/shadow_mask_0039_%u.bmp",captures);
-                bool saved=false;
-                if(error==GL_NO_ERROR){
-                    if(FILE* out=std::fopen(name,"wb")){
-                        // 128x128, 24-bit, bottom-up; rows already 4-byte aligned.
-                        const u8 header[54]={0x42,0x4d,0x36,0xc0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,128,0,0,0,128,0,0,0,1,0,24,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
-                        saved=std::fwrite(header,1,sizeof header,out)==sizeof header;
-                        std::array<u8,128*3> row{};
-                        for(unsigned y=0;y<128;++y){
-                            for(unsigned x=0;x<128;++x){auto* p=&pixels[(y*128+x)*4];row[x*3]=p[2];row[x*3+1]=p[1];row[x*3+2]=p[0];}
-                            saved=std::fwrite(row.data(),1,row.size(),out)==row.size()&&saved;
-                        }
-                        saved=std::fclose(out)==0&&saved;
-                    }
-                }
-                std::fprintf(stderr,"[shadow][mask capture] frame=%u draws=%u dark=%u/16384 border_dark=%u gray=%u prior_gl=0x%X read_gl=0x%X saved=%d path=%s\n",vita_diag::frame,impl_->shadowMaskDraws,dark,borderDark,gray,unsigned(priorError),unsigned(error),int(saved),name);
-                ++captures;lastCapture=vita_diag::frame;
-            }
-        }
-        impl_->shadowMaskDraws=0;
+    FinishDraws();
+    // Liquid targets are not shadow masks. Only the cached state changes.
+    if(impl_->ready && renderTarget!=color){
         impl_->ResetClient();impl_->InvalidateState();
-        static unsigned reports=0;
-        if(reports++<12)std::fprintf(stderr,"[shadow][target] completed 128x128 sync=%d\n",int(!asyncShadow));
     }
     XD3DDevice::SetRenderTarget(color,depth);
 }
 void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z,u32 stencil){
+    FinishDraws();
     if(!impl_->ready)return;
-    impl_->CheckExternal();if(impl_->batch)impl_->ResetClient();impl_->InvalidateRaster();
+    // A partial depth clear switches cameras (e.g. the HUD portrait).
+    // vitaGL can change client state while drawing the clear rectangle.
+    impl_->CheckExternal();
+    if (count && rects && (flags&1) && !(flags&0xf0)) {
+        impl_->ResetClient();
+        impl_->InvalidateState();
+    } else {
+        if(impl_->batch)impl_->ResetClient();
+        impl_->InvalidateRaster();
+    }
     auto* r=impl_->Bind(renderTarget);if(!r)return;
     float c[4];Color(color,c);glClearColor(c[0],c[1],c[2],c[3]);
     glClearDepthf(z);glClearStencil(stencil);glDepthMask(GL_TRUE);glStencilMask(255);
@@ -617,6 +645,7 @@ void D3D11Device::Clear(u32 count,const D3DRECT* rects,u32 flags,u32 color,f32 z
     }
 }
 void D3D11Device::Swap(u32){
+    FinishDraws();
     if(!impl_->ready)return;
     // The back buffer is vitaGL's display surface. No screen-sized FBO or blit.
     impl_->ResetClient();
@@ -627,13 +656,119 @@ void D3D11Device::Swap(u32){
     if(vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::GpuDrain){
         VD_SCOPE(GpuDrainWait);glFinish();
     }
+    auto& sync=vita_perf::syncPolicy;
+    const bool wasEnabled=sync.enabled;
+    if(sync.Choose(vita_perf::beforeSwap!=nullptr,vita_diag::Now(),vita_perf::swapTarget,
+                   impl_->previousInterval)!=wasEnabled)
+        vglWaitVblankStart(sync.enabled?GL_TRUE:GL_FALSE);
+    if(auto pace=vita_perf::beforeSwap){
+        vita_perf::beforeSwap=nullptr;
+        pace();
+    }
     { VD_SCOPE(SwapWait);vglSwapBuffers(GL_FALSE); }
+    vita_perf::swapStamp=vita_diag::Now();
+    impl_->previousInterval=impl_->previousSwap?vita_perf::swapStamp-impl_->previousSwap:0;
+    impl_->previousSwap=vita_perf::swapStamp;
+    impl_->frameUploads=0;
+    vita_perf::retainedBytes=impl_->vboBytes;
+    vita_perf::retainedHits=impl_->vboHits;
     impl_->InvalidateState();
     impl_->Sweep();
 }
 void D3D11Device::DrawVertices(u32 p,u32 start,u32 n){Draw(p,nullptr,n,start);}
 void D3D11Device::DrawIndexedVertices(u32 p,u32 n,const u16* data){if(data)Draw(p,data,n,0);}
+int D3D11Device::DrawThread()const{return impl_->queue.ThreadId();}
+u32 D3D11Device::QueuedDraws()const{return impl_->queuedDraws;}
+u64 D3D11Device::DrawWaitUs()const{return impl_->drawWaitUs;}
+void D3D11Device::BeforeWrite(Resource* r){
+    if(!r||!impl_->pending||!r->drawEpoch)return;
+    const auto start=vita_diag::Now();
+    if(impl_->queue.WaitThrough(r->drawEpoch)){
+        ++vita_perf::writeDrains;
+        impl_->drawWaitUs+=vita_diag::Now()-start;
+    }
+    r->drawEpoch=0;
+}
+void D3D11Device::FinishDraws(){
+    auto& d=*impl_;
+    if(!d.pending){
+        if(d.portraitClip){
+            glDisable(GL_SCISSOR_TEST);
+            d.portraitClip=false;
+        }
+        return;
+    }
+    const auto start=vita_diag::Now();
+    d.pending=false;
+    d.queue.Drain();
+    d.drawWaitUs+=vita_diag::Now()-start;
+}
 void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
+    auto& d=*impl_;
+    // Only stable, resident indexed world and menu meshes cross threads. HUD,
+    // first uploads, temporary index lists and target switches stay synchronous.
+    // All vitaGL calls run in order with exactly one owner at any given time.
+    const auto ready=[](Resource* t){return !t||(t->resident&&!t->rendered&&t->refs);};
+    const bool shade=vita_perf::frontendPass||vita_perf::portraitPass||vita_perf::modelLighting;
+    const bool flat=(vita_perf::worldPass&&vita_perf::modelLighting)||
+        (vita_perf::SortMenu()&&vita_perf::menuBudget.tier==3&&!vita_bench::config.enabled&&
+         !renderState[RS_ALPHABLENDENABLE]&&!renderState[RS_ALPHATESTENABLE]&&
+         !renderState[RS_STENCILENABLE]&&renderState[RS_ZWRITEENABLE]&&!textures[1]&&!pixelShader);
+    if(textures[0]&&textures[0]->liquidType!=255){
+        switch(textures[0]->liquidType){
+        case 0:++vita_perf::lavaDraws;break;
+        case 4:++vita_perf::swampDraws;break;
+        case 5:++vita_perf::sandDraws;break;
+        default:++vita_perf::otherLiquidDraws;break;
+        }
+    }
+    if(d.portraitClip&&!vita_perf::portraitPass)FinishDraws();
+    if(d.queueEnabled&&(vita_perf::worldPass||vita_perf::frontendPass)&&!vita_diag::drawAudit&&
+       !vita_perf::portraitPass&&!vita_perf::portraitMask&&
+       renderTarget==d.screen&&streamSource&&list&&indices&&
+       list==reinterpret_cast<const u16*>(indices->data.data())&&count<=indices->data.size()/2&&
+       ready(textures[0])&&ready(textures[1])){
+        const auto wait=d.queue.Full()?vita_diag::Now():0;
+        auto& command=d.queue.Reserve();
+        auto& p=command.packet;
+        if(wait)d.drawWaitUs+=vita_diag::Now()-wait;
+        p.Capture(*this,primitive,list,count,start,shade,vita_perf::platformPass,vita_perf::pausePass,flat);
+        const bool menu=vita_perf::frontendPass&&!vita_perf::pausePass&&!vita_perf::loadMenu&&
+            !vita_bench::config.enabled&&vita_perf::budget.optimized&&vita_perf::menuBudget.tier;
+        command.canMerge=(menu&&p.count<=384&&!p.lightCount&&p.bounded)||
+            (vita_perf::worldPass&&vita_perf::budget.optimized&&
+            (!p.textures[0]||(p.count<=(vita_perf::budget.tier==3?768u:384u)&&vita_perf::budget.tier))&&
+            (flat||(vita_perf::budget.tier>=2&&!p.lightCount&&p.bounded&&p.count<=(vita_perf::budget.tier==3?768u:384u))));
+        if(command.canMerge){
+            auto* prev=d.queue.Previous();
+            if(prev&&prev->canMerge&&prev->batch.Merge(prev->packet,p)){
+                ++vita_perf::mergedParts;
+                return;
+            }
+        }
+        command.batch.Clear();
+        const bool copied=vita_perf::worldPass&&p.SnapshotVertices(command.vertices,vita_perf::streamVertices);
+        if(copied)++vita_perf::vertexCopies;
+        else streamSource->drawEpoch=d.queue.Ticket();
+        if(!copied||!command.SnapshotIndices())indices->drawEpoch=d.queue.Ticket();
+        for(auto* r:{p.textures[0],p.textures[1]})if(r)r->drawEpoch=d.queue.Ticket();
+        d.pending=true;++d.queuedDraws;
+        d.queue.Commit();
+        return;
+    }
+    if(d.pending||!vita_perf::portraitPass)FinishDraws();
+    VitaDrawPacket p;
+    p.Capture(*this,primitive,list,count,start,shade,vita_perf::platformPass,vita_perf::pausePass,flat);
+    if(vita_diag::drawAudit){
+        std::copy_n(renderState,RS_ZFUNC,p.renderState);
+        std::copy(renderState+RS_TEXTUREFACTOR+1,renderState+kNumRenderStates,p.renderState+RS_TEXTUREFACTOR+1);
+    }
+    SubmitDraw(p,false);
+}
+void D3D11Device::SubmitDraw(const VitaDrawPacket& p,bool threaded,const FlatBatch* merged){
+    const auto& [primitive,count,start,list,bounded,minIndex,maxIndex,renderState,textureState,transforms,viewport,
+                 textures,streamSource,renderTarget,streamStride,baseVertex,vertexShader,
+                 pixelShader,material,materialSet,cpuLighting,screenSpaceOffset,lightCount,lights]=p;
     VD_SCOPE(Draw);
     auto reject=[&](const char* reason){++vita_diag::skipped;vita_diag::Error("draw",streamSource?streamSource->id.c_str():"-",reason);};
     if(!impl_->ready||!streamSource||!streamStride||!count||count>1000000){reject("invalid_stream_or_count");return;}
@@ -644,7 +779,24 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(bytes>streamStride){reject("FVF_stride_mismatch");return;}
     u64 lo=start,hi=u64(start)+count-1;
     Impl::IndexSlot* ix=nullptr;bool indexHit=false;
-    if(list){
+    if(bounded){
+        lo=u64(minIndex)+baseVertex;hi=u64(maxIndex)+baseVertex;
+        // Bounds already known. Reuse the local index stream across frames,
+        // validating contents even when an allocator recycled the address.
+        if(!merged&&minIndex&&d.useIndexCache&&count>=96&&count<=4096&&primitive!=PT_QUADLIST){
+            const auto key=reinterpret_cast<uintptr_t>(list);
+            ix=&d.indexCache[((key>>5)^(key>>13)^count)&127u];
+            if(ix->address==list&&ix->lo==minIndex&&ix->source.size()==count&&
+               !std::memcmp(ix->source.data(),list,count*sizeof(u16)))++d.indexHits;
+            else{
+                ++d.indexMisses;
+                ix->address=list;ix->lo=minIndex;ix->hi=maxIndex;
+                ix->source.assign(list,list+count);
+                ix->rebased.resize(count);
+                fut_rebase_indices(ix->rebased.data(),list,count,minIndex);
+            }
+        }
+    }else if(list){
         u16 mn=0,mx=0;
         if(d.useIndexCache&&count<=4096){
             ix=&d.indexCache[((reinterpret_cast<uintptr_t>(list)>>1)^count)&127u];
@@ -659,11 +811,12 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         lo=u64(mn)+baseVertex;hi=u64(mx)+baseVertex;
     }
     if(hi>=streamSource->data.size()/streamStride||hi-lo>=65536){reject("vertex_index_out_of_range");return;}
-    const u32 n=u32(hi-lo+1);
+    const u32 n=merged?u32(merged->xyz.size()):u32(hi-lo+1);
     if (!viewport.Width || !viewport.Height) return;
-    const bool shadowMask=vita_shadow::silhouette&&!rhw;
-    const bool lighting=!shadowMask&&!rhw && renderState[RS_LIGHTING] && materialSet;
-    const bool lit=lighting && hasN && !activeLights.empty();
+    const bool lighting=!rhw && renderState[RS_LIGHTING] && materialSet;
+    const bool direct=lighting && hasN && lightCount;
+    const bool shadeCpu=direct&&cpuLighting&&!renderState[RS_SPECULARENABLE];
+    const bool lit=direct&&!shadeCpu;
     const bool cv=hasD && renderState[RS_COLORVERTEX];
     const bool vertexEmission=cv && renderState[RS_EMISSIVEMATERIALSOURCE]==1;
     const bool vertexAmbient=cv && renderState[RS_AMBIENTMATERIALSOURCE]==1;
@@ -679,7 +832,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     // must not use an unrelated base UV set as a substitute.
     const bool project0=!rhw && textures[0] && textureState[0][TSS_COLOROP]!=1 && (textureState[0][TSS_TEXCOORDINDEX]>>16)==2 &&
         textureState[0][TSS_TEXTURETRANSFORMFLAGS]==2;
-    const bool uv0=tc||project0;
+    const bool uv0=merged?!merged->uv.empty():(tc||project0);
     const bool project1=!rhw && (set1>>16)==2 && ts1[TSS_TEXTURETRANSFORMFLAGS]==2;
     const bool second=uv0 && textures[0] && textures[1] &&
         (project1 || (set1<tc && !ts1[TSS_TEXTURETRANSFORMFLAGS])) && textureState[0][TSS_COLOROP]!=1 &&
@@ -696,23 +849,34 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     u32 uvOffset=0;
     for(u32 t=0;t<stage;++t) uvOffset+=dims[t]*4;
     const bool simple=!rhw&&!projected&&!video;
-    const bool baked=lighting&&!lit;
+    const bool baked=lighting&&!direct;
     const unsigned flags=vertexEmission | (vertexAmbient<<1) | (vertexDiffuse<<2);
+    // A uniform baked colour only needs one value, even for a large mesh.
+    // No per-vertex colour stream or material-dependent geometry cache key.
+    const bool uniform=!merged&&threaded&&d.stateCache&&simple&&!second&&baked&&!flags;
     const u32 normalOffset=12+(fvf&32?4:0);
     const u32 colorOffset=normalOffset+(hasN?12:0);
     const u32 texOffset=colorOffset+(hasD?4:0)+(hasS?4:0);
     const u8* source=streamSource->data.data()+size_t(lo)*streamStride;
     std::array<u32,16> cacheKey={u32(lo),n,streamStride,fvf,u32(lit),stage,second?set1+1:0};
-    const bool fourWay=vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::Cache4Way;
-    const bool useCache=!shadowMask&&d.cacheEnabled&&simple&&n<=768&&streamStride<=64&&n>=(fourWay?8u:24u)&&!renderState[RS_STENCILENABLE];
+    const bool fourWay=vita_perf::budget.optimized || (vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::Cache4Way);
+    const bool useCache=!streamSource->transient&&d.cacheEnabled&&simple&&n<=(shadeCpu?2048u:768u)&&streamStride<=64&&n>=(fourWay?8u:24u)&&!renderState[RS_STENCILENABLE];
     if(!useCache)++vita_diag::meshReasons[!d.cacheEnabled?7:!simple?4:renderState[RS_STENCILENABLE]?8:n<(fourWay?8u:24u)?5:6];
     if(pixelShader)++vita_diag::nonzeroPixelShader;
     // Separate small, medium and large meshes so small draws cannot evict large ones.
-    // Exact byte comparison remains mandatory (dynamic meshes share addresses).
+    // Lock2 fences queued draws and bumps the vertex buffer revision. A shared
+    // page can change in another range; compare bytes after any such write.
+    // Untracked buffers (including the optional merge buffer) always compare.
     Impl::PackSlot* slot=nullptr;bool cached=false;
     const size_t sourceBytes=size_t(n)*streamStride;
-    if(useCache){
-        if(baked){
+    if(useCache&&!merged){
+        if(uniform){
+            cacheKey[7]=32;
+        }else if(shadeCpu){
+            cacheKey[7]=16|flags;
+            cacheKey[8]=renderState[RS_AMBIENT];
+            cacheKey[9]=renderState[RS_NORMALIZENORMALS];
+        }else if(baked){
             cacheKey[7]=8|flags;
             cacheKey[8]=renderState[RS_AMBIENT];
             std::memcpy(cacheKey.data()+9,material.emissive,12);
@@ -722,15 +886,18 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         u32 hash=(reinterpret_cast<uintptr_t>(streamSource)>>4)^u32(lo*2654435761u)^u32(n*2246822519u)^fvf^(stage<<5)^(second?0x40u:0);
         hash^=hash>>16;hash*=0x7feb352du;hash^=hash>>15;
         const unsigned ways=fourWay?4:2;
-        const unsigned base=n<=64?0:n<=256?256:320;
-        const unsigned size=n<=64?256:n<=256?64:32;
+        const unsigned base=n<=64?0:n<=256?512:n<=768?640:704;
+        const unsigned size=n<=64?512:n<=256?128:n<=768?64:8;
         const unsigned first=base+(hash&(size/ways-1))*ways;
         Impl::PackSlot* matching=nullptr;Impl::PackSlot* empty=nullptr;Impl::PackSlot* oldest=&d.packCache[first];
         for(unsigned i=0;i<ways;++i){
             auto* candidate=&d.packCache[first+i];
             if(candidate->src==streamSource&&candidate->key==cacheKey){
                 matching=candidate;
-                if(candidate->original.size()==sourceBytes&&std::memcmp(candidate->original.data(),source,sourceBytes)==0){slot=candidate;cached=true;break;}
+                if(candidate->original.size()==sourceBytes&&
+                   (!shadeCpu||candidate->lightKey.Matches(transforms[TS_WORLD],material,lights,lightCount))&&
+                    ((streamSource->revision&&streamSource->revision==candidate->sourceRevision)||
+                     std::memcmp(candidate->original.data(),source,sourceBytes)==0)){slot=candidate;cached=true;break;}
             }
             if(!candidate->src&&!empty)empty=candidate;
             if(u32(d.cacheClock-candidate->lastUse)>u32(d.cacheClock-oldest->lastUse))oldest=candidate;
@@ -738,29 +905,40 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         if(!slot){slot=matching?matching:empty?empty:oldest;++vita_diag::meshReasons[matching?3:empty?1:2];}
         else ++vita_diag::meshReasons[0];
         slot->lastUse=++d.cacheClock;
+        slot->sourceRevision=streamSource->revision;
+        if(shadeCpu){
+            if(cached)++vita_perf::lightingHits;
+            else {
+                ++vita_perf::lightingMisses;
+                slot->lightKey.Store(transforms[TS_WORLD],material,lights,lightCount);
+            }
+        }
     }
     auto& arrays=slot?slot->p:d.scratch;
     if(cached)++d.cacheHits;
-    else {
+    else if(!merged){
     if(slot){++d.cacheMisses;d.DropVbo(*slot);}
     // Hoist immutable screen-space scales and render flags outside vertex loops.
     const float viewportW=float(std::max(1u,viewport.Width)), viewportH=float(std::max(1u,viewport.Height));
     const bool normalizeProjected=renderState[RS_NORMALIZENORMALS]!=0;
     if(rhw)arrays.positions.resize(n);else arrays.positions3.resize(n);
-    arrays.colors.resize(n);
-    if(lit)arrays.normals.resize(n);
+    if(!uniform)arrays.colors.resize(n);
+    if(direct)arrays.normals.resize(n);
     if(uv0)arrays.uv.resize(n);
     if(second)arrays.uv1.resize(n);
     { VD_SCOPE(Pack);
     const bool bulk=!rhw&&!normalMap&&!video;
     auto pack=[&](unsigned begin,unsigned end){
     if(bulk){
-        fut_pack_xyz(source,streamStride,begin,end,lit?int(normalOffset):-1,hasD?int(colorOffset):-1,
+        // A uniform ambient pass overwrites every RGBA lane. Avoid unpacking
+        // vertex colours and filling white only to overwrite them immediately.
+        const bool needColor=!uniform&&(!baked||flags);
+        fut_pack_xyz(source,streamStride,begin,end,direct?int(normalOffset):-1,hasD?int(colorOffset):-1,
             tc&&!project0?int(texOffset+uvOffset):-1,4*std::min(2u,dims[stage]),
             second&&!project1?int(texOffset+uvOffset1):-1,second&&!project1?4*std::min(2u,dims[set1]):0,
-            reinterpret_cast<float*>(arrays.positions3.data()),reinterpret_cast<float*>(arrays.normals.data()),reinterpret_cast<float*>(arrays.colors.data()),
+            reinterpret_cast<float*>(arrays.positions3.data()),reinterpret_cast<float*>(arrays.normals.data()),needColor?reinterpret_cast<float*>(arrays.colors.data()):nullptr,
             reinterpret_cast<float*>(arrays.uv.data()),reinterpret_cast<float*>(arrays.uv1.data()),d.colorLut.data());
-        if(baked)fut_ambient(reinterpret_cast<float*>(arrays.colors.data()),begin,end,
+        if(baked&&!uniform)fut_ambient(reinterpret_cast<float*>(arrays.colors.data()),begin,end,
             material.emissive,material.ambient,ambient,material.diffuse[3],flags);
         // D3D samples the top row at V=0, vitaGL FBOs store the bottom row first.
         auto project=[&](unsigned unit,auto& dst){
@@ -779,12 +957,12 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         std::memcpy(pos,p,rhw?16:12);p+=rhw?16:12;
         if(fvf&32)p+=4;
         const u8* normal=p;
-        if(hasN){if(lit) std::memcpy(arrays.normals[i].data(),p,12);p+=12;}
+        if(hasN){if(direct) std::memcpy(arrays.normals[i].data(),p,12);p+=12;}
         if(hasD){u32 a;std::memcpy(&a,p,4);Color(a,color);p+=4;}
         else std::fill(color,color+4,1.0f);
         // Without directional/point lights the Xbox still adds emission and
         // global ambient. Avoid a normal-dependent lighting shader for this case.
-        if (lighting && !lit) {
+        if (baked) {
             for (int c=0;c<3;++c) {
                 const float e=vertexEmission ? color[c] : material.emissive[c];
                 const float a=vertexAmbient ? color[c] : material.ambient[c];
@@ -831,12 +1009,22 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     }
     };
     if(bulk)++d.cKernelCalls;
-    const unsigned threshold=vita_bench::config.enabled?(vita_bench::config.variant==vita_bench::Variant::Pack256?256u:512u):(simple?768u:384u);
-    d.packWorker.Execute(n,pack,vita_cpu::WorkKind::Draw,threshold,simple?192:96);
+    const unsigned threshold=vita_bench::config.enabled&&!vita_perf::budget.optimized?(vita_bench::config.variant==vita_bench::Variant::Pack256?256u:512u):(simple?256u:160u);
+    // EnginePool has one producer (the game thread). The draw thread already
+    // overlaps the next mesh's transforms, culling and skinning on that thread.
+    auto prepare=[&](unsigned begin,unsigned end){
+        pack(begin,end);
+        if(shadeCpu){
+            const VitaLighting shader(transforms[TS_WORLD],material,ambient,flags,normalizeProjected,lights,lightCount);
+            for(unsigned i=begin;i<end;++i)
+                arrays.colors[i]=shader.Shade(arrays.positions3[i],arrays.normals[i],arrays.colors[i]);
+        }
+    };
+    if(threaded)prepare(0,n);
+    else d.packWorker.Execute(n,prepare,vita_cpu::WorkKind::Draw,shadeCpu?96:threshold,shadeCpu?48:simple?128:80);
     }
     if(slot){slot->original.assign(source,source+sourceBytes);slot->src=streamSource;slot->key=cacheKey;}
     }
-    if(shadowMask)for(auto& c:arrays.colors)c={0.8f,0.8f,0.8f,0.75f};
     GLenum mode=GL_TRIANGLES;
     switch(primitive){case PT_POINTLIST:mode=GL_POINTS;break;case PT_LINELIST:mode=GL_LINES;break;
         case PT_LINESTRIP:mode=GL_LINE_STRIP;break;case PT_LINELOOP:mode=GL_LINE_LOOP;break;
@@ -846,7 +1034,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     auto at=[&](u32 i){return u16((list?u64(list[i])+baseVertex:u64(start)+i)-lo);};
     if(primitive==PT_QUADLIST && count<4) return;
     if(primitive==PT_QUADLIST){for(u32 i=0;i+3<count;i+=4)d.indices.insert(d.indices.end(),{at(i),at(i+1),at(i+2),at(i),at(i+2),at(i+3)});}
-    else if(list && lo!=baseVertex && !ix){
+    else if(!merged && list && lo!=baseVertex && !ix){
         d.indices.resize(count);
         const u16 shift=u16(lo-baseVertex);
         fut_rebase_indices(d.indices.data(),list,count,shift);
@@ -859,20 +1047,28 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     if(d.batch&&!batch)d.ResetClient();
     d.batch=batch;
     // Create texture objects before binding the destination (FBO creation changes current target).
-    glActiveTexture(GL_TEXTURE0);
-    glClientActiveTexture(GL_TEXTURE0);
+    // The second sampler always restores both selectors before submission.
+    if(!d.unitZeroKnown||!d.stateCache){
+        glActiveTexture(GL_TEXTURE0);
+        glClientActiveTexture(GL_TEXTURE0);
+        d.unitZeroKnown=true;
+    }
     // Sampling the active render target is undefined. Never let a stale
     // projected stage read the silhouette that is currently being written.
-    auto sampleTexture=[&](Resource* texture)->GLuint{
+    // unordered_map keeps element addresses stable through rehashes. Sweep
+    // only erases after a drain, so reuse the lookup for wrap and filter.
+    Impl::Tex* sampler[2]={};
+    auto sampleTexture=[&](unsigned unit)->GLuint{
+        auto* texture=textures[unit];
         if(texture&&texture==surface){
             static unsigned reports=0;
             if(reports++<16)std::fprintf(stderr,"[shadow][feedback blocked] target=%s\n",texture->id.c_str());
             return 0;
         }
-        return d.GetTexture(texture);
+        return d.GetTexture(texture,sampler[unit],threaded);
     };
-    GLuint tex=!shadowMask&&uv0 && textureState[0][TSS_COLOROP]!=1 ? sampleTexture(textures[0]) : 0;
-    GLuint tex1=tex && second ? sampleTexture(textures[1]) : 0;
+    GLuint tex=uv0 && textureState[0][TSS_COLOROP]!=1 ? sampleTexture(0) : 0;
+    GLuint tex1=tex && second ? sampleTexture(1) : 0;
     // Texture creation binds unit 0; restore actual binding before applying
     // cached state. A target allocation can also disturb framebuffer state.
     if(second){d.boundTex[0]=~GLuint(0);}
@@ -880,6 +1076,12 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
     const auto vp=d.Rect(target,{s32(viewport.X),s32(viewport.Y),s32(viewport.X+viewport.Width),
                                   s32(viewport.Y+viewport.Height)});
     const std::array<s32,4> vk={vp.x1,d.Height(target)-vp.y2,vp.x2-vp.x1,vp.y2-vp.y1};
+    if(!threaded&&vita_perf::portraitPass&&!d.portraitClip){
+        const auto h=vita_perf::PortraitHeight(vk[3]);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(vk[0],vk[1]+vk[3]-h,vk[2],h);
+        d.portraitClip=true;
+    }
     const std::array<u32,2> dk={std::bit_cast<u32>(viewport.MinZ),std::bit_cast<u32>(viewport.MaxZ)};
     // Keep stencil/projector and offscreen draws on the fully refreshed path.
     const bool constantCache=d.matrixCache && !projected && !rhw && target==d.screen && !renderState[RS_STENCILENABLE];
@@ -892,21 +1094,48 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         rs[RS_CULLMODE],rs[RS_FRONTFACE],rs[RS_STENCILENABLE],rs[RS_STENCILFUNC],rs[RS_STENCILREF],rs[RS_STENCILMASK],
         rs[RS_STENCILWRITEMASK],rs[RS_STENCILFAIL],rs[RS_STENCILZFAIL],rs[RS_STENCILPASS],rs[RS_BLENDOP],rs[RS_COLORWRITEENABLE]};
     if(!d.rasterValid||d.rasterKey!=raster||rs[RS_STENCILENABLE]){
-    d.rasterKey=raster;d.rasterValid=true;++d.rasterMisses;
-    Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);glDepthFunc(Compare(rs[RS_ZFUNC]));
-    const bool bias=!rhw && rs[RS_SOLIDOFFSETENABLE];
-    Enable(GL_POLYGON_OFFSET_FILL,bias);
-    if (bias) glPolygonOffset(AsFloat(rs[RS_POLYGONOFFSETZSLOPESCALE]), AsFloat(rs[RS_POLYGONOFFSETZOFFSET]));
-    Enable(GL_BLEND,rs[RS_ALPHABLENDENABLE]);glBlendFunc(Blend(rs[RS_SRCBLEND]),Blend(rs[RS_DESTBLEND]));
-    Enable(GL_ALPHA_TEST,rs[RS_ALPHATESTENABLE]);glAlphaFunc(Compare(rs[RS_ALPHAFUNC]),float(rs[RS_ALPHAREF]&255)/255);
-    Enable(GL_CULL_FACE,rs[RS_CULLMODE]==0x900||rs[RS_CULLMODE]==0x901);
-    glFrontFace(((rs[RS_CULLMODE]==0x900)!=(rs[RS_FRONTFACE]==0x901))?GL_CCW:GL_CW);glCullFace(GL_BACK);
-    Enable(GL_STENCIL_TEST,rs[RS_STENCILENABLE]);glStencilFunc(Compare(rs[RS_STENCILFUNC]),rs[RS_STENCILREF],rs[RS_STENCILMASK]);
-    glStencilMask(rs[RS_STENCILWRITEMASK]);
-    glStencilOp(Stencil(rs[RS_STENCILFAIL]),Stencil(rs[RS_STENCILZFAIL]),Stencil(rs[RS_STENCILPASS]));
-    glBlendEquation(BlendEquation(rs[RS_BLENDOP]));
-    const u32 cw=rs[RS_COLORWRITEENABLE];
-    glColorMask((cw&0x10000)!=0,(cw&0x100)!=0,(cw&1)!=0,(cw&0x1000000)!=0);
+        // A change to one group (often just blending) need not invalidate
+        // the other groups. Refresh everything around stencil, clear and FBOs.
+        const auto& prev=d.rasterKey;
+        const bool full=!d.rasterValid||!constantCache||!d.stateCache||prev[15];
+        auto changed=[&](unsigned first,unsigned last){
+            return full||!std::equal(raster.begin()+first,raster.begin()+last,prev.begin()+first);
+        };
+        if(changed(0,3)){
+            Enable(GL_DEPTH_TEST,rs[RS_ZENABLE]);
+            glDepthMask(rs[RS_ZWRITEENABLE]?GL_TRUE:GL_FALSE);
+            glDepthFunc(Compare(rs[RS_ZFUNC]));
+        }
+        if(changed(3,7)){
+            const bool bias=!rhw && rs[RS_SOLIDOFFSETENABLE];
+            Enable(GL_POLYGON_OFFSET_FILL,bias);
+            if(bias)glPolygonOffset(AsFloat(rs[RS_POLYGONOFFSETZSLOPESCALE]),AsFloat(rs[RS_POLYGONOFFSETZOFFSET]));
+        }
+        if(changed(7,10)||prev[23]!=raster[23]){
+            Enable(GL_BLEND,rs[RS_ALPHABLENDENABLE]);
+            glBlendFunc(Blend(rs[RS_SRCBLEND]),Blend(rs[RS_DESTBLEND]));
+            glBlendEquation(BlendEquation(rs[RS_BLENDOP]));
+        }
+        if(changed(10,13)){
+            Enable(GL_ALPHA_TEST,rs[RS_ALPHATESTENABLE]);
+            glAlphaFunc(Compare(rs[RS_ALPHAFUNC]),float(rs[RS_ALPHAREF]&255)/255);
+        }
+        if(changed(13,15)){
+            Enable(GL_CULL_FACE,rs[RS_CULLMODE]==0x900||rs[RS_CULLMODE]==0x901);
+            glFrontFace(((rs[RS_CULLMODE]==0x900)!=(rs[RS_FRONTFACE]==0x901))?GL_CCW:GL_CW);
+            glCullFace(GL_BACK);
+        }
+        if(changed(15,23)){
+            Enable(GL_STENCIL_TEST,rs[RS_STENCILENABLE]);
+            glStencilFunc(Compare(rs[RS_STENCILFUNC]),rs[RS_STENCILREF],rs[RS_STENCILMASK]);
+            glStencilMask(rs[RS_STENCILWRITEMASK]);
+            glStencilOp(Stencil(rs[RS_STENCILFAIL]),Stencil(rs[RS_STENCILZFAIL]),Stencil(rs[RS_STENCILPASS]));
+        }
+        if(full||prev[24]!=raster[24]){
+            const u32 cw=rs[RS_COLORWRITEENABLE];
+            glColorMask((cw&0x10000)!=0,(cw&0x100)!=0,(cw&1)!=0,(cw&0x1000000)!=0);
+        }
+        d.rasterKey=raster;d.rasterValid=true;++d.rasterMisses;
     }else ++d.rasterHits;
     const std::array<u32,5> pk={u32(rhw),std::bit_cast<u32>(dx),std::bit_cast<u32>(dy),viewport.Width,viewport.Height};
     if(!constantCache||!d.projectionValid||d.projectionKey!=pk||(!rhw&&std::memcmp(&d.oldProjection,&transforms[TS_PROJECTION],sizeof(D3DMATRIX)))){
@@ -946,18 +1175,24 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         }
 
         }else ++d.materialHits;
-        std::array<D3DLIGHT8,8> currentLights{};
-        unsigned currentCount=0;
-        for(u32 index:activeLights){if(currentCount==8)break;currentLights[currentCount++]=lights.at(index);}
-        if(!d.lightsValid||d.lightCount!=currentCount||std::memcmp(currentLights.data(),d.cachedLights.data(),currentCount*sizeof(D3DLIGHT8))||
+        if(!d.lightsValid||d.lightCount!=lightCount||std::memcmp(lights,d.cachedLights.data(),lightCount*sizeof(D3DLIGHT8))||
            std::memcmp(&d.lightView,&transforms[TS_VIEW],sizeof(D3DMATRIX))){
-            d.lightsValid=true;d.lightCount=currentCount;d.cachedLights=currentLights;d.lightView=transforms[TS_VIEW];++d.lightMisses;
+            // Positions are stored in view space. Reuse individual slots only
+            // while the view is identical and the previous slot is enabled.
+            const unsigned reusable=d.lightsValid&&constantCache&&
+                !std::memcmp(&d.lightView,&transforms[TS_VIEW],sizeof(D3DMATRIX))?
+                std::min<unsigned>(d.lightCount,d.enabledLights):0;
+            d.lightsValid=true;d.lightCount=lightCount;d.lightView=transforms[TS_VIEW];++d.lightMisses;
         // GL light positions are transformed at upload. Use view only, not the object's world matrix.
         glLoadMatrixf(&transforms[TS_VIEW].m[0][0]);
         u32 k=0;
-        for(u32 index:activeLights){
-            if(k==8)break;
-            const auto& l=lights.at(index);
+        while(k<lightCount){
+            const auto& l=lights[k];
+            if(k<reusable&&!std::memcmp(&l,&d.cachedLights[k],sizeof l)){
+                ++k;
+                continue;
+            }
+            d.cachedLights[k]=l;
             const GLenum slot=GL_LIGHT0+k++;
             float p[4]={l.position[0],l.position[1],l.position[2],1};
             if(l.type==3){p[0]=-l.direction[0];p[1]=-l.direction[1];p[2]=-l.direction[2];p[3]=0;}
@@ -978,7 +1213,8 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
             glMultMatrixf(&transforms[TS_WORLD].m[0][0]);
         }else ++d.lightHits;
     }
-    const GLuint gpuMesh=cached&&slot?d.RetainVbo(*slot,n,lit,tc,second):0;
+    const GLuint gpuMesh=cached&&slot&&threaded&&!shadeCpu&&!second&&!lit&&
+        !renderState[RS_ALPHABLENDENABLE]&&surface==d.screen?d.RetainVbo(*slot,n,lit,tc,second,uniform):0;
     d.BindArray(gpuMesh);
     const auto ptr=[&](unsigned i,const void* p)->const void*{return gpuMesh?reinterpret_cast<const void*>(slot->offsets[i]):p;};
     const void* normalPtr=ptr(2,arrays.normals.data());
@@ -997,16 +1233,30 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         glFogf(GL_FOG_DENSITY,std::max(0.0f,AsFloat(rs[RS_FOGDENSITY])));
     }
     }else ++d.stateHits;
-    glActiveTexture(GL_TEXTURE0);d.TextureState(0,tex);
-    if(tex&&uv0){d.Wrap(textures[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
-        d.ProjectorFilter(textures[0],textureState[0],project0||normalMap);
+    d.TextureState(0,tex);
+    if(tex&&uv0){d.Wrap(*sampler[0],Address(textureState[0][TSS_ADDRESSU]),Address(textureState[0][TSS_ADDRESSV]));
+        d.ProjectorFilter(*sampler[0],textureState[0],project0||normalMap);
         d.SetCombiner(0,textureState[0],rs[RS_TEXTUREFACTOR]);}
-    const void* vertexPtr=ptr(0,rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data()));
-    const void* colorPtr=ptr(1,arrays.colors.data());
-    const void* uvPtr=ptr(3,arrays.uv.data());
+    const void* vertexPtr=merged?merged->xyz.data():ptr(0,rhw?static_cast<const void*>(arrays.positions.data()):static_cast<const void*>(arrays.positions3.data()));
+    const void* colorPtr=merged?merged->rgba.data():ptr(1,arrays.colors.data());
+    const void* uvPtr=merged?merged->uv.data():ptr(3,arrays.uv.data());
     const void* uv1Ptr=ptr(4,arrays.uv1.data());
     d.Client(0,GL_VERTEX_ARRAY,true);if(d.Pointer(0,vertexPtr,rhw?4:3))glVertexPointer(rhw?4:3,GL_FLOAT,0,vertexPtr);
-    d.Client(1,GL_COLOR_ARRAY,true);if(d.Pointer(1,colorPtr,4))glColorPointer(4,GL_FLOAT,0,colorPtr);
+    d.Client(1,GL_COLOR_ARRAY,!uniform);
+    if(uniform){
+        float rgba[4];
+        fut_ambient(rgba,0,1,material.emissive,material.ambient,ambient,material.diffuse[3],0);
+        if(!d.colorKnown||std::memcmp(d.lastColor,rgba,sizeof rgba)){
+            glColor4f(rgba[0],rgba[1],rgba[2],rgba[3]);
+            std::memcpy(d.lastColor,rgba,sizeof rgba);
+            d.colorKnown=true;
+        }
+        d.constantColorUsed=true;
+        ++vita_perf::uniformDraws;
+    }else{
+        d.colorKnown=false;
+        if(d.Pointer(1,colorPtr,4))glColorPointer(4,GL_FLOAT,0,colorPtr);
+    }
     d.Client(3,GL_TEXTURE_COORD_ARRAY,tex&&uv0);
     if(tex&&uv0&&d.Pointer(3,uvPtr,2))glTexCoordPointer(2,GL_FLOAT,0,uvPtr);
     if(tex1||d.textureEnabled[1]!=0||d.client[4]!=0||(!d.stateCache&&!d.batch)) {
@@ -1015,30 +1265,21 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
         d.TextureState(1,tex1);
         d.Client(4,GL_TEXTURE_COORD_ARRAY,tex1!=0);
         if(tex1){
-        d.Wrap(textures[1],Address(ts1[TSS_ADDRESSU]),Address(ts1[TSS_ADDRESSV]));
-        d.ProjectorFilter(textures[1],ts1,project1);
+        d.Wrap(*sampler[1],Address(ts1[TSS_ADDRESSU]),Address(ts1[TSS_ADDRESSV]));
+        d.ProjectorFilter(*sampler[1],ts1,project1);
         d.SetCombiner(1,ts1,rs[RS_TEXTUREFACTOR]);
         if(d.Pointer(4,uv1Ptr,2))glTexCoordPointer(2,GL_FLOAT,0,uv1Ptr);
         }
         glActiveTexture(GL_TEXTURE0);
         glClientActiveTexture(GL_TEXTURE0);
     }
-    if(shadowMask){
-        // The mask is geometry coverage, not the character's shaded material.
-        // Do not inherit alpha, stencil, depth bias, fog or color masks.
-        glDisable(GL_LIGHTING);glDisable(GL_FOG);glDisable(GL_BLEND);
-        glDisable(GL_ALPHA_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_POLYGON_OFFSET_FILL);
-        glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);
-        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-        ++d.shadowMaskDraws;
-    }
     { VD_SCOPE(Submit);
-    if(!d.indices.empty()) glDrawRangeElements(mode,0,n-1,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
+    if(merged)glDrawRangeElements(mode,0,n-1,merged->indices.size(),GL_UNSIGNED_SHORT,merged->indices.data());
+    else if(!d.indices.empty()) glDrawRangeElements(mode,0,n-1,d.indices.size(),GL_UNSIGNED_SHORT,d.indices.data());
     else if(list) glDrawRangeElements(mode,0,n-1,count,GL_UNSIGNED_SHORT,retainedIndices);
     else glDrawArrays(mode,0,count);
     }
-    if(shadowMask){d.ResetClient();d.InvalidateState();}
-    else if(!d.stateCache&&!d.batch)d.ResetClient();
+    if(!d.stateCache&&!d.batch)d.ResetClient();
     if(!constantCache){d.projectionValid=d.modelValid=d.viewportValid=d.depthValid=d.fogValid=false;d.lightingState=-1;}
     if(vita_diag::drawAudit){
         VD_SCOPE(DrawAudit);
@@ -1060,7 +1301,7 @@ void D3D11Device::Draw(u32 primitive,const u16* list,u32 count,u32 start){
             candidate=vita_diag::HashMaterial(candidate,&transforms[TS_VIEW],sizeof(D3DMATRIX));
             candidate=vita_diag::HashMaterial(candidate,&transforms[TS_PROJECTION],sizeof(D3DMATRIX));
             candidate=vita_diag::HashMaterial(candidate,&viewport,sizeof viewport);
-            if(!activeLights.empty())candidate=vita_diag::HashMaterial(candidate,activeLights.data(),activeLights.size()*sizeof(activeLights[0]));
+            if(lightCount)candidate=vita_diag::HashMaterial(candidate,lights,lightCount*sizeof(D3DLIGHT8));
         }
         vita_diag::CountDraw(h,candidate);
     }

@@ -11,6 +11,10 @@
 #pragma once
 
 #include "game/object/GameObject.h"
+#ifdef FUT_VITA
+#include "platform/vita/Lava.h"
+namespace fut::render::xd3d { struct Resource; }
+#endif
 
 #include <array>
 
@@ -22,12 +26,18 @@ class LiquidDef;
 // type, shared by the liquids of that type (LevelData::liquidResources); its screen polygons render into its texture.
 class LiquidResource : public ni::NiRefObject {
 public:
-    LiquidResource(LevelData& level, u32 layers, u32 type, f32 a, f32 b);   // orig: 0x0006B700 (RET 0x10)
+    LiquidResource(LevelData& level, u32 layers, u32 type, f32 a, f32 b, const char* const* names);
     u32 type = 0;                                     // +0x08 (the definition's liquid type)
     f32 a = 0, b = 0;                                 // +0x0C / +0x10 (the creating liquid's parameters)
     u32 stamp = 0;                                    // +0x14 (Liquid::PostUpdate's frame stamp)
     u32 layerCount = 0;                               // +0x18
     ni::NiPointer<ni::NiRenderedTexture> texture;     // +0x1C (null without a renderer)
+#ifdef FUT_VITA
+    vita_lava::Surface surface;
+    ni::NiPointer<ni::NiSourceTexture> surfaceSource;
+    render::xd3d::Resource* pixels=nullptr; // owned by surfaceSource's renderer entry
+    void UpdateSurface(ni::NiRenderer& renderer);
+#endif
     ni::NiPointer<ni::NiCamera> camera;               // +0x20 (new(0x250) 0x001009D0: never updated)
     std::array<ni::NiPointer<ni::NiScreenPolygon>, 5> polygons;        // +0x24 (NiPointer[5], 0x00166E90)
     std::array<ni::NiPointer<ni::NiTexturingProperty>, 5> texturing;   // +0x38

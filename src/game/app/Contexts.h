@@ -2,6 +2,9 @@
 // front end's preload), the Attract movie, the Ingame context (the level) and the game-over screen ("Death").
 // docs/analysis/frontend_port.md 1.4, 1.6, 1.9, 2.2, 2.3, 2.8.
 #pragma once
+#ifdef FUT_VITA
+#include "platform/vita/CameraInput.h"
+#endif
 
 #include "game/app/App.h"
 #include "game/level/LevelLoader.h"
@@ -108,6 +111,9 @@ public:
     bool done = false;                                // orig: +0x24
     s32 state = 0;                                    // orig: +0x28
     u32 gameOverSound = 0;                            // orig: +0x2C
+#ifdef FUT_VITA
+    vita_input::DeathScreen deathScreen;
+#endif
     ni::NiPointer<ni::NiCamera> camera;               // orig: +0x38 (new(0x250) 0x001009D0, the App's renderer)
     std::unique_ptr<Splash> splash;                   // orig: +0x3C
     bool rendered = false;                            // orig: +0x40 (Render saw the splash end)

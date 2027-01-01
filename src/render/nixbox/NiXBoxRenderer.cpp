@@ -1,11 +1,15 @@
 // NiXBoxRenderer; see NiXBoxRenderer.h. x87 arithmetic in the original's order (double = the extended register,
 // F() = a float store).
 #include "render/nixbox/NiXBoxRenderer.h"
-
 #ifdef FUT_VITA
 #include "render/nixbox/VitaTriangles.h"
+#include "platform/vita/CpuKernels.h"
+#endif
 #include "platform/vita/Diagnostics.h"
+#ifdef FUT_VITA
 #include "platform/vita/BenchmarkConfig.h"
+#include "platform/vita/FrameBudget.h"
+#include "platform/vita/CharacterShadow.h"
 #endif
 #include "core/CrtQsort.h"
 #include "engine/ni/NiCull.h"
@@ -60,8 +64,19 @@ Resource* VitaMeshBuffer(XD3DDevice& device, NiGeometryBufferData& rd) {
     rd.indexCount = u32(triangles.size());
     rd.ibSize = rd.indexCount * sizeof(u16);
     Resource* ib = rd.ib ? rd.ib : device.CreateIndexBuffer2(rd.ibSize);
+    // Some emitters mark every channel dirty even with unchanged topology.
+    // Concurrent queue readers can keep using the identical validated list.
+    if(rd.ib&&rd.ibSize&&ib->boundedIndices==rd.indexCount&&ib->data.size()==rd.ibSize&&
+       !std::memcmp(ib->data.data(),triangles.data(),rd.ibSize)){
+        ++vita_perf::indexReuses;
+        return ib;
+    }
+    device.BeforeWrite(ib);
     ib->data.resize(rd.ibSize);
     if (rd.ibSize) std::memcpy(ib->data.data(), triangles.data(), rd.ibSize);
+    // This validated list is immutable until the next mesh upload.
+    ib->boundedIndices=rd.indexCount;
+    if(rd.indexCount)fut_index_bounds(triangles.data(),rd.indexCount,&ib->minIndex,&ib->maxIndex);
     return ib;
 }
 #endif
@@ -223,6 +238,9 @@ void NiXBoxRenderer::BeginScene() {                   // orig: 0x001489E0
 }
 
 void NiXBoxRenderer::EndScene() {                     // orig: 0x00146A50
+#ifdef FUT_VITA
+    d3d_.FinishDraws();
+#endif
     if (inScene_) inScene_ = false;
 }
 
@@ -406,6 +424,7 @@ bool NiXBoxRenderer::MergeOpaque(ni::NiGeometry* const* list,size_t count){
     if(!mergeVB_)mergeVB_=d3d_.CreateVertexBuffer2(0);
     if(!mergeIB_)mergeIB_=d3d_.CreateIndexBuffer2(0);
     if(!mergeVB_||!mergeIB_)return false;
+    d3d_.BeforeWrite(mergeVB_);d3d_.BeforeWrite(mergeIB_);
     mergeVB_->data.resize(size_t(vertices)*layout.stride);
     mergeIB_->data.resize(size_t(indices)*2);
     unsigned vbase=0,ibase=0;
@@ -440,7 +459,7 @@ void NiXBoxRenderer::FlushOpaque(const ni::NiCamera& cam){
     auto& q=acc_.opaque;if(q.empty())return;
     auto* scratch=ni::g_outlineScratch;ni::g_outlineScratch=nullptr;
     auto* savedProps=propertyState;auto* savedEffects=effectState;
-    const bool sorting=vita_bench::config.variant==vita_bench::Variant::OpaqueSort;
+    const bool sorting=vita_perf::SortMenu()||vita_bench::config.variant==vita_bench::Variant::OpaqueSort;
     if(sorting){
         // Experimental: only contiguous opaque, depth-tested/written runs.
         // Stable sort by property identity, then effect identity. No alpha
@@ -482,10 +501,31 @@ void NiXBoxRenderer::EnsureRenderData(ni::NiGeometry& g) {
 }
 
 void NiXBoxRenderer::DisplayTriShape(ni::NiGeometry& geometry, const ni::NiCamera& cam) {   // orig: 0x00116760
+#ifdef FUT_VITA
+    if(geometry.shadowMesh){++vita_perf::hiddenShadowMeshes;return;}
+    if(!geometry.fixedLightingProp&&!geometry.skinInstance&&!geometry.controller&&!ni::g_outlineScratch&&
+       !vita_perf::MissilePart(geometry.name)&&
+       vita_perf::Tiny(geometry.worldBound,cam.world.translate,cam.worldDir,cam.frustum[2])){
+        bool dynamic=false;
+        for(auto* p=geometry.parent;p;p=p->parent)
+            if(p->gameObjectRoot||p->controller||p->fixedLightingProp){dynamic=true;break;}
+        if(!dynamic){++vita_perf::tinyCulled;return;}
+    }
+#endif
     EnsureRenderData(geometry);
 #ifdef FUT_VITA
-    if(accumulator_==&acc_&&acc_.camera&&vita_bench::config.enabled&&
-       (vita_bench::config.variant==vita_bench::Variant::MeshBatch||vita_bench::config.variant==vita_bench::Variant::OpaqueSort)){
+    const auto* maps=static_cast<const ni::NiTexturingProperty*>(geometry.propertyState->slot[ni::NiPropertyState::kTexturing].Get());
+    if(maps&&maps->HasMap(0)){
+        const auto* src=static_cast<const ni::NiTexture*>(maps->maps[0].textureObj.Get());
+        if(src&&vita_shadow::Texture(src->name)){
+            ++vita_perf::hiddenShadowMeshes;
+            return;
+        }
+    }
+    if(accumulator_==&acc_&&acc_.camera&&
+       (vita_bench::config.enabled?
+        (vita_bench::config.variant==vita_bench::Variant::MeshBatch||vita_bench::config.variant==vita_bench::Variant::OpaqueSort):
+        vita_perf::SortMenu())){
         if(CanQueueOpaque(geometry)){
             if(acc_.opaque.size()>=32)FlushOpaque(cam);
             acc_.opaque.push_back(&geometry);return;
@@ -525,6 +565,37 @@ void NiXBoxRenderer::DisplayParticles(ni::NiGeometry& particles, const ni::NiCam
 
 void NiXBoxRenderer::DrawTriShape(ni::NiGeometry& geometry) {   // orig: 0x0014C580
 #ifdef FUT_VITA
+    const bool platform=vita_perf::hoverStage&&vita_perf::HoverPart(geometry.name);
+    const bool arm=vita_perf::walkerStage&&vita_perf::WalkerArm(geometry.name);
+    const auto* parentNode=geometry.parent;
+    const bool shell=parentNode&&(parentNode->name=="QDOutline"||
+        (parentNode->parent&&parentNode->parent->name=="QDOutline"));
+    vita_perf::FlagScope ink(vita_perf::ink,shell);
+    // Destructor has two painted parts per shoulder rocket. Keep the
+    // original hide/scale animation on missile1..4, isolate moving lights.
+    const bool missile=vita_perf::worldPass&&vita_perf::MissilePart(geometry.name);
+    if(missile)++vita_perf::missileDraws;
+    bool plain=missile||(vita_perf::temple&&vita_shadow::Trap(geometry.name));
+    if(vita_perf::worldPass&&!plain&&(geometry.name=="BodyShape"||vita_shadow::Owl(geometry.name))){
+        for(auto* p=geometry.parent;p;p=p->parent)
+            if(vita_shadow::Owl(p->name)){plain=true;break;}
+    }
+    if(vita_perf::worldPass&&geometry.fixedLightingProp)plain=true;
+    vita_perf::FlagScope unlit(vita_perf::unshaded,plain);
+    if(arm)++vita_perf::armDraws;
+    vita_perf::FlagScope cockpit(vita_perf::walkerArm,arm);
+    if(platform)++vita_perf::platformDraws;
+    bool instance=platform||arm||missile||geometry.skinInstance.Get()!=nullptr;
+    // The accumulator can replay transparent parts after traversal, so use
+    // the actual parent chain, including rigid attachments of animated NPCs.
+    if(vita_perf::worldPass)
+        for(auto* parent=geometry.parent;parent;parent=parent->parent){
+            if(parent->fixedLightingProp)unlit.flag=true;
+            if(parent->gameObjectRoot){instance=true;break;}
+        }
+    if(instance&&vita_perf::worldPass)++vita_perf::modelDraws;
+    vita_perf::FlagScope model(vita_perf::modelLighting,instance);
+    vita_perf::FlagScope hover(vita_perf::platformPass,platform);
     auto kind=vita_diag::DrawKind::Rigid;
     if(vita_diag::drawAudit){
         if(geometry.skinInstance)kind=vita_diag::DrawKind::Character;
@@ -541,7 +612,7 @@ void NiXBoxRenderer::DrawTriShape(ni::NiGeometry& geometry) {   // orig: 0x0014C
     AddData(*unshared_, *data);                       // group manager vf18 (+0x5AC, +0x5B0, data, skin, 0)
     // (skin && +0x504 >= 4: the hardware-skinned partitions 0x0014BCC0; +0x504 is always 0)
     auto* rd = static_cast<NiGeometryBufferData*>(data->rendererData.get());
-    if (rd) DrawGeometry(data, geometry.skinInstance.Get(), geometry.world, *rd);   // 0x00149B70(.., data+0x30, 0)
+    if (rd) DrawGeometry(data, geometry.skinInstance.Get(), geometry.world, *rd, &geometry.worldBound);
 }
 
 // ---- screen textures --------------------------------------------------------------------------------------------
@@ -571,7 +642,7 @@ void NiXBoxRenderer::DrawScreenTexture(ni::NiScreenTexture& t) {   // orig: 0x00
         ps->slot[ni::NiPropertyState::kZBuffer] = z;
         auto* rsp = new NiXBoxPipelineProperty;       // new(0x1C) 0x001176A0, +0x18 = the holder (0x001463B0)
 #ifdef FUT_VITA
-        if(vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::ReuseUI){
+        if(vita_perf::budget.optimized || (vita_bench::config.enabled&&vita_bench::config.variant==vita_bench::Variant::ReuseUI)){
             if(!screenTexturePipeline_){screenTexturePipeline_=pipeline_->MakeScreenTexturePipeline();++vita_diag::uiPipelineCreates;}
             rsp->pipeline=screenTexturePipeline_;
         }else{
@@ -954,7 +1025,7 @@ void NiXBoxRenderer::DrawParticles(ni::NiGeometryData& data, const ni::NiTransfo
     if (pd->vertices.size() < n || pd->sizes.size() < n || (!pd->colors.empty() && pd->colors.size() < n) ||
         (!pd->normals.empty() && pd->normals.size() < n))
         return;                                       // (UB-avoiding: the original reads past the arrays)
-    SetWorldTransform(world);                         // 0x00148A30: also the model-space camera vectors +0x314 / +0x320
+    SetWorldTransform(world, true);                   // particles also need the model-space camera vectors
     // (+0x32C = the bound, for the pipeline)
     if (!propertyState) return;                       // (the original reads the null state)
     state_->UpdateRenderState(*propertyState);        // 0x00159D60
@@ -1029,6 +1100,9 @@ void NiXBoxRenderer::DrawParticles(ni::NiGeometryData& data, const ni::NiTransfo
     state_->SetPixelShader(0);                        // (+0x5C0)+0x75C
     state_->SetVertexBlend(0);                        // 0x00147C00(+0x5C0, 0)
     dynamicCurrent_ = (dynamicCurrent_ + 1) % 10;     // 0x00157A10: InsertFence into the slot, then the next slot
+#ifdef FUT_VITA
+    vita_perf::VertexScope stream(vertices);
+#endif
     d3d_.DrawIndexedVertices(PT_TRIANGLELIST, n * 6, d3d_.indexData);   // (D3D__IndexData 0x00244564)
 }
 
@@ -1056,6 +1130,10 @@ Resource* NiXBoxRenderer::QuadIndexBuffer(u32 quads) {   // orig: 0x0015CC80 (qu
     if (quads == 0) return nullptr;
     const u32 bytes = quads * 12;
     Resource* ib = quadIB_;
+#ifdef FUT_VITA
+    // Prefixes of this index pattern never change.
+    if(ib && quadIBSize_>=bytes)return ib;
+#endif
     if (ib) {
         d3d_.GetDesc(ib);                             // 0x0023A5C0: D3DFMT_INDEX16 0x65, D3DRTYPE_INDEXBUFFER 7
         if (quadIBSize_ < bytes) {
@@ -1080,25 +1158,26 @@ Resource* NiXBoxRenderer::QuadIndexBuffer(u32 quads) {   // orig: 0x0015CC80 (qu
     return ib;
 }
 
-void NiXBoxRenderer::SetWorldTransform(const ni::NiTransform& t) {   // orig: 0x00148A30
+void NiXBoxRenderer::SetWorldTransform(const ni::NiTransform& t, bool particles) {   // orig: 0x00148A30
     // each 16-byte column of the rotation times the scale is a row of WORLD; the translation the last row
     const auto& M = t.rotate.m;
     world_ = {};
     for (int c = 0; c < 3; ++c) {
-        world_.m[c][0] = F(double(M[0][c]) * t.scale);
-        world_.m[c][1] = F(double(M[1][c]) * t.scale);
-        world_.m[c][2] = F(double(M[2][c]) * t.scale);
+        world_.m[c][0] = M[0][c] * t.scale;
+        world_.m[c][1] = M[1][c] * t.scale;
+        world_.m[c][2] = M[2][c] * t.scale;
     }
     world_.m[3][0] = t.translate.x, world_.m[3][1] = t.translate.y, world_.m[3][2] = t.translate.z;
     world_.m[3][3] = 1.0f;
     d3d_.SetTransform(TS_WORLD, world_);
     state_->SetNormalize(t.scale);                    // 0x00159290
+#ifdef FUT_VITA
+    if (!particles && vita_perf::budget.optimized) return;
+#endif
     // the camera's right / up (+0x2FC / +0x308) in model space (+0x314 / +0x320): 0x000AD900 the rotation times the
     // scale (SSE: each element a float product; 16-byte chunk c = column c), 0x00103290 component c = chunk c . v
     // (x87, in this order)
-    f32 c[3][3];
-    for (int k = 0; k < 3; ++k)
-        for (int i = 0; i < 3; ++i) c[k][i] = F(double(M[i][k]) * t.scale);
+    const auto& c=world_.m;
     auto toModel = [&c](const ni::NiPoint3& v) {
         const f32 x = F((double(c[0][2]) * v.z + double(c[0][1]) * v.y) + double(v.x) * c[0][0]);
         const f32 y = F((double(c[1][0]) * v.x + double(c[1][2]) * v.z) + double(c[1][1]) * v.y);
@@ -1110,7 +1189,7 @@ void NiXBoxRenderer::SetWorldTransform(const ni::NiTransform& t) {   // orig: 0x
 }
 
 void NiXBoxRenderer::DrawGeometry(ni::NiGeometryData* data, ni::NiSkinInstance* skin, const ni::NiTransform& world,
-                                  NiGeometryBufferData& rd) {   // orig: 0x00149B70
+                                  NiGeometryBufferData& rd, const ni::NiBound* receiver) {   // orig: 0x00149B70
     // the texture sets: the data's (+0xA), or the renderer data's (+4 byte 3) for a static chip or without data
     u32 sets = 0;
     if (!rd.chip && !data) return;
@@ -1121,13 +1200,17 @@ void NiXBoxRenderer::DrawGeometry(ni::NiGeometryData* data, ni::NiSkinInstance* 
     const ni::NiPropertyState& props = *propertyState;
 #ifdef FUT_VITA
     vita_diag::PassScope passScope;
+    // Clones use one shared geometry buffer. A queue-local copy lets the
+    // next character animate without waiting for all previous draws.
+    vita_perf::VertexScope stream(data&&((skin&&data->RefCount()>1)||
+        ((vita_perf::hoverStage||vita_perf::budget.tier>=2)&&data->revisionFlags&&data->vertexCount<=512))?data->vertexCount:0);
 #endif
     // (the property state's renderer-specific property +0x18 with a shader object: none in this game, L)
     u32 passFlags;
     { VD_SCOPE(PipelineBuild);
       pipeline_->Begin(props);
       state_->UpdateRenderState(props);
-      passFlags=pipeline_->BuildPasses(props,effectState,sets); }   // 0x00159EE0 -> vf08 0x001643F0
+      passFlags=pipeline_->BuildPasses(props,effectState,sets,skin ? nullptr : receiver); }
     state_->SetComplex(RS_VERTEXBLEND, state_->vertexBlendTable[0]);   // (the cache +0x674 vs +0xE8)
     if (!(passFlags & 0x800000)) SetWorldTransform(world);   // 0x00148A30 (+0x32C = the bound)
     if (!(passFlags & 0x10000000)) {                  // 0x0015C010(effects, texturing +0x28, vertex colour +0x2C)
@@ -1189,11 +1272,19 @@ bool NiXBoxRenderer::UpdateBuffers(NiGeometryBufferData& rd, ni::NiGeometryData&
     if (rd.chip && (rd.flags & 1)) return true;       // static: packed once
     const u32 count = data.vertexCount;               // vf30
     if (!count) return false;
+#ifdef FUT_VITA
+    if(rd.chip&&!skin&&!rd.packedSkin&&!data.revisionFlags&&rd.vertexCount==count&&
+       (!rd.hasIndices||rd.ib))return true;
+#endif
     const auto* shape = dynamic_cast<const ni::NiTriShapeData*>(&data);   // IsKindOf 0x002F9954: data +0x3C
     const u16* idx = shape ? (shape->triangleList.empty() ? nullptr : shape->triangleList.data()) : rd.Indices();
     const u32 triangles = dynamic_cast<const ni::NiTriBasedGeomData*>(&data)
                               ? static_cast<const ni::NiTriBasedGeomData&>(data).triangleCount : 0u;   // vf3C
     const u32 n = rd.primitive == PT_TRIANGLELIST ? triangles * 3 : rd.primitiveCount + rd.stripCount * 2;
+#ifdef FUT_VITA
+    const bool vertexOnly=rd.ib&&vita_perf::VertexOnly(data.revisionFlags,rd.vertexCount,count,
+                                                       rd.primitiveCount,triangles);
+#endif
     rd.vertexCount = count;                           // +0x14
 #ifndef FUT_VITA
     rd.indexCount = n;                                // +0x1C
@@ -1218,9 +1309,17 @@ bool NiXBoxRenderer::UpdateBuffers(NiGeometryBufferData& rd, ni::NiGeometryData&
             if (rd.ib) ib = rd.ib;                    // (n <= +0x1C: just stored)
             if (!skin) pack = false;
             else isNew = false;
+#ifdef FUT_VITA
+            // Another pass of the same pose can read the existing chip.
+            // Skip the write lock (and queue drain) only while it still owns it.
+            if(skin && rd.packedSkin==skin && skin->deformFrame==vbFrame_&&
+               (!rd.positionsOnly||(vita_perf::worldPass&&vita_perf::modelLighting)))pack=false;
+            if(!skin && rd.packedSkin)pack=true;
+#endif
         }
         if (pack) chip = PackVertices(d3d_, vbFrame_, data, skin, isNew, rd.chip, nullptr);
 #ifdef FUT_VITA
+        if(vertexOnly){ib=rd.ib;++vita_perf::indexReuses;}
         if (!ib && rd.hasIndices) ib = VitaMeshBuffer(d3d_, rd);
 #else
         if (!ib && idx) ib = CreateIndexBuffer(d3d_, idx, n, rd.ib, rd.ibSize);

@@ -3,6 +3,11 @@
 // default.xbe. Verified per object against the original (tests/engine/NiSceneGraphTests.cpp).
 #include "engine/ni/NiObjects.h"
 #include "engine/ni/NiRenderer.h"
+#ifdef FUT_VITA
+#include "platform/vita/CharacterShadow.h"
+#include <cstdio>
+#include <cstring>
+#endif
 
 #include <cmath>
 
@@ -33,6 +38,15 @@ void NiObjectNET::LinkObject(NiStream& s) {           // orig: 0x000FE5F0
 
 void NiAVObject::LinkObject(NiStream& s) {            // orig: 0x00102580
     NiObjectNET::LinkObject(s);
+#ifdef FUT_VITA
+    shadowMesh = vita_shadow::Mesh(name);
+    fixedLightingProp = vita_shadow::FixedProp(name);
+    static unsigned reports=0;
+    if(reports<64&&fixedLightingProp){
+        ++reports;
+        std::fprintf(stderr,"[locker] node=%.80s fixed=%d shadow=%d\n",name.c_str(),int(fixedLightingProp),int(shadowMesh));
+    }
+#endif
     // orig: before 4.1.0.8 properties are appended (0x00101BB0), from 4.1.0.8 on each is pushed to the front
     // (0x00013A50), so the list ends up in reverse file order.
     const bool pushFront = s.FileVersion() >= NiVersion(4, 1, 0, 8);
@@ -396,6 +410,15 @@ void NiRoom::UpdateChildArray() {                     // orig: 0x0011DCC0
 
 // ---- update passes --------------------------------------------------------------------------------------------------
 void NiAVObject::UpdateWorldData() {                  // orig: 0x00143770
+#ifdef FUT_VITA
+    // Most attachment and mesh nodes have an unchanged identity transform.
+    // Compare the current bytes, since an animation can start at any frame.
+    static constexpr NiTransform identity{};
+    if(parent&&local.scale==1.f&&std::memcmp(&local,&identity,sizeof identity)==0){
+        world=parent->world;
+        return;
+    }
+#endif
     world = parent ? Compose(parent->world, local) : local;
 }
 
@@ -661,11 +684,38 @@ void NiGeometry::UpdateWorldBound() {                 // orig: 0x00144BA0
 NiBound NiSkinInstance::ComputeModelBound() const {   // orig: 0x0010E140
     NiBound b;
     if (!skinData || skinData->bones.empty() || bones.empty() || !rootParent) return b;
+#ifdef FUT_VITA
+    // Pose updates can revisit the same bones during physics, animation
+    // and rendering. Validate all inputs, including edits within a tick.
+    const size_t n=std::min(skinData->bones.size(),bones.size());
+    const NiTransform identity{};
+    bool match=boundInputs.size()==n&&
+        !std::memcmp(&boundRoot,&rootParent->world,sizeof boundRoot)&&
+        !std::memcmp(&boundSkin,&skinData->rootParentToSkin,sizeof boundSkin);
+    if(boundInputs.size()!=n)boundInputs.resize(n);
+    for(size_t i=0;i<n;++i){
+        auto& prev=boundInputs[i];
+        const auto& w=bones[i]?bones[i]->world:identity;
+        const auto& sphere=skinData->bones[i].bound;
+        if(match&&!std::memcmp(&prev.world,&w,sizeof w)&&
+           !std::memcmp(&prev.sphere,&sphere,sizeof sphere))continue;
+        match=false;
+        prev={w,sphere};
+    }
+    if(match)return cachedBound;
+    boundRoot=rootParent->world;
+    boundSkin=skinData->rootParentToSkin;
+    b=TransformBound(boundInputs[0].sphere,boundInputs[0].world);
+    for(size_t i=1;i<n;++i)
+        MergeBound(b,TransformBound(boundInputs[i].sphere,boundInputs[i].world));
+    return cachedBound=TransformBound(b,Compose(boundSkin,Invert(boundRoot)));
+#else
     b = TransformBound(skinData->bones[0].bound, bones[0] ? bones[0]->world : NiTransform{});
     for (size_t i = 1; i < skinData->bones.size() && i < bones.size(); ++i)
         MergeBound(b, TransformBound(skinData->bones[i].bound, bones[i] ? bones[i]->world : NiTransform{}));
     const NiTransform toModel = Compose(skinData->rootParentToSkin, Invert(rootParent->world));
     return TransformBound(b, toModel);
+#endif
 }
 
 void NiDirectionalLight::UpdateWorldData() {          // orig: 0x00112C80

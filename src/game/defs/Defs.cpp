@@ -667,6 +667,7 @@ void DefRegistry::LoadEffects(LevelData& level, ni::NiStream& effects, DefContex
     for (const std::string& effectName : level.LoadEffectsStream(effects))
         EffectLibrary::Create(effectName.c_str(), level, defs_);
     // orig: 0x000C59E0.
+#ifndef FUT_VITA
     if (!level.envTextureEffect)
         if (ni::NiObjectNET* tex = level.FindTexture("newshade.tga")) {
             ni::NiPointer<ni::NiTextureEffect> e(new ni::NiTextureEffect);   // orig: 0x00119F00
@@ -683,6 +684,7 @@ void DefRegistry::LoadEffects(LevelData& level, ni::NiStream& effects, DefContex
             level.dynamicNode->UpdateEffects();
             level.dynamicNode->UpdateDownwardPass(0.0f, true);
         }
+#endif
     if (!scorchFactory) {                              // orig: ctor 0x00072C70 (with ScorchMarkDef ctor 0x000721D0)
         auto factory = std::make_unique<SMarkFactoryDef>();
         factory->name = "SMarkFactory";

@@ -305,7 +305,11 @@ bool IngameContext::Update() {                        // orig: 0x0002AAB0
         } else {
             tryStart = skipStartReleased;
         }
+#ifdef FUT_VITA
+        if (((tryStart && pad->JustPressedUnlatched(input::kStart)) || pad->JustPressedUnlatched(input::kButtonA)) &&
+#else
         if (tryStart && (pad->JustPressedUnlatched(input::kStart) || pad->JustPressedUnlatched(input::kButtonA)) &&
+#endif
             im.Skippable()) {                         // 0x000D31B0
             im.End();                                 // 0x000D5790
             skipStartReleased = false;
@@ -387,6 +391,11 @@ DeathContext::DeathContext(App& app) : Context(app, "Death") {   // orig: 0x0002
 }
 
 bool DeathContext::OnEnter() {                        // orig: 0x0002BEC0
+#ifdef FUT_VITA
+    deathScreen={app_.qpc};
+    app_.ActivePad()->DecrementDisabled(0xff);
+    std::fprintf(stderr,"[death] enter frame=%d\n",int(app_.frame));
+#endif
     rendered = false;                                 // +0x40
     done = false;                                     // +0x24
     splash.reset();                                   // +0x3C
@@ -411,9 +420,22 @@ bool DeathContext::ShowSplash() {                     // orig: 0x0002C0F0
 }
 
 bool DeathContext::Update() {                         // orig: 0x0002C1C0
+#ifdef FUT_VITA
+    auto* pad=app_.ActivePad();
+    const bool cross=pad->JustPressedUnlatched(input::kButtonA);
+    const bool start=pad->JustPressedUnlatched(input::kStart);
+    if(deathScreen.Accept(state,cross,start)){
+        if(cross)pad->Latch(input::kButtonA);
+        if(start)pad->Latch(input::kStart);
+        if(app_.movie)app_.PlayMovie(nullptr,0x0002C301);
+        rendered=true;
+        std::fprintf(stderr,"[death] accept=%s frame=%d\n",cross?"X":"START",int(app_.frame));
+    }
+#else
     const u64 now = app_.qpc;
     realDt = F(app_.Seconds(static_cast<s64>(now - last)));   // +0x20
     last = app_.qpc;
+#endif
     if (state == 0) {
         (void)ShowSplash();
         state = 1;
@@ -425,15 +447,23 @@ bool DeathContext::Update() {                         // orig: 0x0002C1C0
     } else {
         // Sound_Release(+0x34): sound
         done = true;                                  // +0x24
+#ifdef FUT_VITA
+        std::fprintf(stderr,"[death] exit=%s frame=%d\n",next?next->name.c_str():"Frontend",int(app_.frame));
+#endif
         app_.RequestContext(next ? next->name.c_str() : "Frontend", next ? 0x0002C233 : 0x0002C242);
     }
+#ifndef FUT_VITA
     input::Pad* pad = app_.ActivePad();
     if (pad->JustPressedUnlatched(input::kStart) || app_.ActivePad()->JustPressedUnlatched(input::kButtonA))
         app_.PlayMovie(nullptr, 0x0002C301);
+#endif
     return !done;
 }
 
 void DeathContext::Render() {                         // orig: 0x0002BF10
+#ifdef FUT_VITA
+    realDt=F(app_.Seconds(static_cast<s64>(deathScreen.FrameTicks(app_.qpc))));
+#endif
     if (splash && !splash->Update(app_, realDt)) rendered = true;
 }
 

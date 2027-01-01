@@ -63,6 +63,13 @@ public:
     AiNetNode* node = nullptr;                        // +0x3C (the node the walker heads for)
     AiNetNode* prev = nullptr;                        // +0x40 (the node it came from)
     AiNet* net = nullptr;                             // +0x44 ("ChickenNet", "ChickenNet2", "ChickenNet3")
+#ifdef FUT_VITA
+    // Route links are immutable while mounted. Keep the last non-terminal
+    // edge; the end of a net must still probe the next streamed stage.
+    AiNet* routeNet=nullptr;
+    AiNetNode *routeNode=nullptr,*routePrev=nullptr,*routeNext=nullptr;
+    s32 routeStage=-1;
+#endif
     s32 state = 0;                                    // +0x48: 0 start-up, 1 walking, 2 halted, 3 (no writer), 4 dead
     s32 prevState = -1;                               // +0x4C (the state of the previous Animate)
     f32 pitch = 0, yaw = 0;                           // +0x50 / +0x54 (the cockpit's stick angles)

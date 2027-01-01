@@ -2,6 +2,9 @@
 // state machine; see Character.h and docs/analysis/character_update.md (sections 3 and 4). x87 conventions as in
 // CharacterUpdate.cpp. Paths not ported yet report themselves once (NOT PORTED reached: ...) and carry on.
 #include "game/object/Character.h"
+#ifdef FUT_VITA
+#include "platform/vita/CameraInput.h"
+#endif
 
 #include "core/CrtMath.h"
 #include "core/CrtRand.h"
@@ -89,6 +92,9 @@ bool AllPadsIdle(const input::InputSystem& in) {
 constexpr std::array<u8, 33> kRow1 = {0,    0,    0,    0xFF, 1,    1,    0,    0,    1,    0,    2,
                                       3,    0,    1,    8,    9,    0xFF, 0xFF, 0xFF, 0xFF, 0x0D, 0x0C,
                                       0,    1,    5,    6,    8,    0x0E, 0x0F, 0x0B, 0x0A, 7,    4};
+#ifdef FUT_VITA
+static_assert(kRow1[0xF]==input::kRightTrigger); // Fry: R, or Select+R in manual LAB
+#endif
 
 void Push(std::array<u8, 10>& h, u8 v) {
     for (int i = 9; i > 0; --i) h[i] = h[i - 1];
@@ -790,12 +796,16 @@ Character* Player::FindTarget(f32* dot, s32 skip, bool setAim) {   // orig: 0x00
     } else {
         fwd = InlineMul(rotation, kUnitX);            // vf38 (a second vf38 follows, not read)
     }
-    std::array<Character*, 200> cand{};               // esp+0xC0 (no bound check in the original)
-    std::array<f32, 200> score{};                     // esp+0x3E0 (reused as the status array)
+    // Only the sorted prefix [0,count) is ever read. Avoid clearing 400
+    // unused slots each simulation tick while the player holds R.
+    std::array<Character*, 200> cand;
+    std::array<f32, 200> score;
+    NiPoint3 f{fwd.x, 0.0f, fwd.z};
+    (void)ni::Unitize(f);
     s32 count = 0;                                    // esp+0x18
     for (Character* c : level.characters) {           // S->0x000C26E0 walk of S+0x90
         if (c == this || !c->IsTargetable()) continue;   // vfB0
-        const NiPoint3 a = CharacterPoint(), b = c->CharacterPoint();   // vf78 (this first)
+        const NiPoint3 a = me, b = c->CharacterPoint();
         NiPoint3 d{F(double(b.x) - a.x), F(double(b.y) - a.y), F(double(b.z) - a.z)};
         const f32 len = F(ni::Unitize(d));            // FSTP [esp+0x2C]
         if (std::fabs(double(d.y)) > 0.6f) continue;  // FCOMP [0x002976C0]; TEST AH,0x41; JE
@@ -803,8 +813,6 @@ Character* Player::FindTarget(f32* dot, s32 skip, bool setAim) {   // orig: 0x00
         if ((double(d.x) * fwd.x + double(fwd.y) * d.y) + double(d.z) * fwd.z < 0.25f) continue;   // TEST AH,5; JNP
         NiPoint3 h{d.x, 0.0f, d.z};
         (void)ni::Unitize(h);                         // FSTP ST0
-        NiPoint3 f{fwd.x, 0.0f, fwd.z};
-        (void)ni::Unitize(f);
         const double fh = (double(f.x) * h.x + double(f.y) * h.y) + double(f.z) * h.z;
         const double hd = (double(h.x) * d.x + double(h.y) * d.y) + double(h.z) * d.z;
         const double s = (1.0 - (fh * 0.85f + hd * 0.15f)) * len;   // [0x0029A268] / [0x00293AA8]; FSUBR [1.0]
@@ -812,13 +820,17 @@ Character* Player::FindTarget(f32* dot, s32 skip, bool setAim) {   // orig: 0x00
         // sorted insert: before the first stored score the new one is below (FCOM; TEST AH,5; JNP)
         s32 i = 0;
         while (i < count && !(s < score[i])) ++i;
+        if(count==static_cast<s32>(cand.size())){
+            if(i==count)continue;
+            --count; // discard the lowest-ranked candidate, never overrun the array
+        }
         for (s32 k = count; k > i; --k) cand[k] = cand[k - 1], score[k] = score[k - 1];
         score[i] = F(s);
         cand[i] = c;
         ++count;
     }
     if (count == 0) return nullptr;                   // (*dot is not written)
-    std::array<s32, 200> status{};                    // REP STOSD over score[0..count) with EAX = 0
+    std::array<u8, 200> status{};
     s32 left = count, k = 0, toSkip = skip;           // esp+0x4C / EBX / esp+0x1C
     f32 dist = 0;                                     // esp+0x50
     NiPoint3 d;                                       // esp+0xC
@@ -859,8 +871,12 @@ Character* Player::FindTarget(f32* dot, s32 skip, bool setAim) {   // orig: 0x00
             if (toSkip == 0) break;                   // FOUND (0x0005431E)
             --toSkip;
         }
-        if (++k == count) k = 0;
         if (left == 0) return nullptr;
+        if (++k == count) {
+            k=0;
+            // After one complete pass all occlusion tests are known.
+            if(toSkip>=left)toSkip%=left;
+        }
     }
     // FOUND: the unit direction and the dot with fwd
     const double l = std::sqrt((double(d.x) * d.x + double(d.z) * d.z) + double(d.y) * d.y);
@@ -1482,12 +1498,13 @@ bool Player::FindObjectTarget(f32* dot, NiPoint3& out, bool setAim) {   // orig:
     // the facing (esp+0x54): first person (vf148) the game camera's +0x70, else vf38; (z + y) + x terms, each F
     const NiPoint3 fwd = InlineMul(firstPerson ? level.camera->rotation : rotation, kUnitX);
     s32 count = 0;                                    // esp+0x2C
-    std::array<u8, 200> kinds{};                      // esp+0xA8 (1 a destructable, 0 a health trigger)
-    std::array<void*, 200> objects{};                 // esp+0x170
-    std::array<f32, 200> scores{};                    // esp+0x490
+    // InsertCandidate initializes all three fields before advancing count.
+    std::array<u8, 200> kinds;                        // esp+0xA8 (1 a destructable, 0 a health trigger)
+    std::array<void*, 200> objects;                   // esp+0x170
+    std::array<f32, 200> scores;                      // esp+0x490
     for (const auto& st : level.stages)               // Session::NextStage 0x000C26C0 from 0
         for (GameObject* o = st->NextObject(nullptr); o; o = st->NextObject(o)) {   // Owner::NextObject 0x00097670
-            if (!o->def->IsType(0x40)) continue;      // vf0C(0x40): a destructable
+            if (!o->def || !o->def->IsType(0x40)) continue; // ignore objects still being linked
             auto* d = dynamic_cast<Destructable*>(o);
             if (!d || d->broken) continue;            // +0x48
             const double s = LockScore(me, fwd, DestructableCentre(*d));
@@ -1728,6 +1745,9 @@ void Player::LockOn(ni::NiMatrix3& rot) {             // orig: vf150 0x00058A70
     }
     if (firstPerson || !held) return;                 // 0x00058F2A: vf148
     if (LockAim(aimed)) rot = rotation;               // 0x00050FE0(&aimed, &+0xB04); vf38, 12 dwords
+#ifdef FUT_VITA
+    vita_input::lockStats.Observe(lockOn,lockHasTarget,lockTarget!=nullptr);
+#endif
 }
 
 void Player::WeaponCycle(bool next) {                 // orig: vf10C (Fry 0x00085B70; other classes 0x000AEDC0, nop)
@@ -3933,13 +3953,25 @@ void Player::RenderView(f32 realDt) {
 
 void Player::RenderUpdate() {                         // orig: vf0C 0x00050B00
     if (heldBy && curSeq) return;                     // 0x00050B03: held with a current sequence (returns 1)
+#ifdef FUT_VITA
+    const bool fullPose=lodStep>=1.f;
+#endif
     PrepareRender();
     UpdateLockMarker();                               // vf154 0x00058FA0
+#ifdef FUT_VITA
+    // Mount attaches the cockpit to the rider. A full downward pose pass
+    // has evaluated its controllers and bounds at this exact animTime.
+    if(chicken&&(!fullPose||!chicken->cockpit||chicken->cockpit->parent!=GetNode()))
+        chicken->RenderUpdate();
+#else
     if (chicken) chicken->RenderUpdate();             // orig: 0x00042D80 (P+0x7B0)
+#endif
     // the FPView (P+0x7B4): off (0x00045ED0(0)) unless the camera (S+0x8C, not null-tested) is in mode 3, where
     // 0x000AEDC0(P+0x78) is an empty function
     if (view && !(level.camera && level.camera->mode == 3)) view->SetActive(0);
+#ifndef FUT_VITA
     RenderShadow(!firstPerson);                      // 0x0003B960(!vf148 0x00050AD0 (+0xB88))
+#endif
 }
 
 // ---- the lock-on marker (vf154 0x00058FA0) ------------------------------------------------------------------------

@@ -35,6 +35,14 @@ struct Resource {
     bool rendered = false;                            // a render target's texture (GPU-written content)
     const void* source = nullptr;                     // a texture's engine object (the NiSourceTexture: the backend's texels)
     u32 revision = 0;                                 // a texture's LockRect count (a backend re-uploads changed texels)
+#ifdef FUT_VITA
+    u64 drawEpoch = 0; // producer-owned: last batch group referencing this resource
+    u32 boundedIndices = 0;
+    u16 minIndex = 0, maxIndex = 0;
+    bool resident = false;
+    u8 liquidType = 255; // 0..6: CPU-composited linear RGBA8, never a framebuffer
+    bool transient = false; // private vertex snapshot in a draw queue slot
+#endif
 };
 
 class XD3DDevice {
@@ -104,6 +112,10 @@ public:
     virtual void GetDesc(Resource* vb);               // D3DVertexBuffer_GetDesc (recorded only)
     virtual void AddRef(Resource* r);
     virtual void Release(Resource* r);                // (memory is never reused: handles are never reused either)
+#ifdef FUT_VITA
+    virtual void FinishDraws() {}
+    virtual void BeforeWrite(Resource*) {}
+#endif
 
     virtual void SetRenderTarget(Resource* color, Resource* depth);
     virtual void SetViewport(const D3DVIEWPORT8& vp);

@@ -42,6 +42,9 @@ GameObject::GameObject(LevelData& lvl, Def& d) : level(lvl), def(&d) {   // orig
         defPrev = tail;
     }
     node = new ni::NiNode;
+#ifdef FUT_VITA
+    node->gameObjectRoot = true;
+#endif
     // HEAP-MIRROR: +0xB2 is heap garbage in the original (#40); 0 here (won't do: KNOWN_ISSUES "Heap layout")
 }
 

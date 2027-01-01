@@ -82,6 +82,17 @@ void LanguageDb::SelectLanguage(const std::string& language, std::span<const u8>
             p += 2;
         }
         p += 2;
+#ifdef FUT_VITA
+        // Only the localized display string; keys and resource paths stay intact.
+        if(StrICmp(e.id.c_str(),"harddisk")==0)s=u"PS Vita";
+        for(size_t i=0;i+4<=s.size();++i){
+            auto lower=[](char16_t c){return c>=u'A'&&c<=u'Z'?c+32:int(c);};
+            if(lower(s[i])==u'x'&&lower(s[i+1])==u'b'&&lower(s[i+2])==u'o'&&lower(s[i+3])==u'x'){
+                s.replace(i,4,u"PS Vita");
+                i+=6;
+            }
+        }
+#endif
         e.text = std::move(s);
         e.hasText = true;
     }

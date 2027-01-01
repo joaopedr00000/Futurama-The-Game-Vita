@@ -63,6 +63,9 @@ public:
     u32 blend[11] = {};                               // +0x100 (Gamebryo AlphaFunction -> D3DBLEND)
     u32 test[8] = {};                                 // +0x12C (Gamebryo TestFunction -> D3DCMPFUNC)
     const ni::NiAlphaProperty* lastAlpha = nullptr;   // +0x164
+#ifdef FUT_VITA
+    u32 lastAlphaBits = 0;
+#endif
     u32 fogColor = 0;                                 // +0x16C
     f32 nearPlane = 0, farPlane = 0, range = 0;       // +0x178 / +0x17C / +0x180 (SetCameraData)
     f32 fogScale = 0;                                 // +0x184

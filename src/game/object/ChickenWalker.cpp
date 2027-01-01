@@ -219,6 +219,9 @@ void ChickenWalker::Activate(const char* name) {     // orig: 0x00044500 (thisca
 }
 
 void ChickenWalker::Mount() {                         // orig: 0x00043240
+#ifdef FUT_VITA
+    routeNet=nullptr;
+#endif
     Player& p = player;                               // S+0x94
     stageIndex = 0;                                   // +0xD8
     const NiPoint3 pos = p.GetWorldPosition();        // vf34
@@ -293,7 +296,15 @@ AiNetNode* PrevOnPath(AiNet& net, const AiNetNode* goal, AiNetNode* start) {   /
     if (start == goal) return nullptr;
     AiNetNode* before = nullptr;                      // ebx
     AiNetNode* cur = start;                           // esi
+#ifdef FUT_VITA
+    // A pair of incoming/outgoing choices per node. A repeated directed
+    // edge cannot reach a new goal (e.g. a disconnected waypoint).
+    size_t remaining=net.nodes.size()*2+1;
+#endif
     while (cur) {
+#ifdef FUT_VITA
+        if(!remaining--)return nullptr;
+#endif
         AiNetNode* nx = NodeAt(net, LinkNode(*cur, 0));   // 0x00031C00 / 0x00031C20
         if (cur->count > 1 && before == nx) nx = NodeAt(net, LinkNode(*cur, 1));   // (signed compare)
         before = cur;
@@ -324,10 +335,20 @@ AiNetNode* ChickenWalker::NextNode(AiNet& n, AiNetNode& nd) {   // orig: 0x00043
         if (!n2 || !wp) return nullptr;
         return n2->Nearest(wp->position);
     }
+#ifdef FUT_VITA
+    if(routeNet==&n&&routeStage==stageIndex&&routeNode==&nd&&routePrev==prev&&routeNext)
+        return routeNext;
+#endif
     AiNetNode* p = PrevOnPath(n, &nd, StartNode());   // 0x00042950, 0x00042740
     if (p != prev) prev = p;
     AiNetNode* nx = NodeAt(n, LinkNode(nd, 0));
     if (nx == prev) nx = NodeAt(n, LinkNode(nd, 1));
+#ifdef FUT_VITA
+    if(p&&nx){
+        routeNet=&n;routeStage=stageIndex;
+        routeNode=&nd;routePrev=p;routeNext=nx;
+    }else routeNet=nullptr;
+#endif
     return nx;
 }
 

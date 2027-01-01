@@ -38,7 +38,13 @@ s32 Ftol(double v) { return static_cast<s32>(static_cast<s64>(v)); }
 u32 SubSteps(const NiPoint3& d, const NiPoint3& ext, bool slide) {
     u32 steps = 1;
     for (int i = 0; i < 3; ++i) {
-        double q = std::fabs(double(Comp(d, i))) / (double(Comp(ext, i)) * 0.5);
+        const double travel=std::fabs(double(Comp(d,i))),half=double(Comp(ext,i))*0.5;
+#ifdef FUT_VITA
+        // The usual short step needs no division. Keep the original quotient
+        // for slide Y and for all boundary/degenerate cases.
+        if((!slide||i!=1)&&travel<half)continue;
+#endif
+        double q = travel / half;
         if (slide && i == 1) q = q * 2.5;
         if (!(q < 1.0)) {                             // TEST AH,5; JNP skips only "less"
             const u32 n = static_cast<u32>(Ftol(q + 1.0));
@@ -46,6 +52,10 @@ u32 SubSteps(const NiPoint3& d, const NiPoint3& ext, bool slide) {
         }
     }
     return steps > 10 ? 10 : steps;
+}
+constexpr double StepScale(u32 steps){
+    constexpr double scale[]={0,1,.5,1./3,.25,.2,1./6,1./7,.125,1./9,.1};
+    return scale[steps]; // SubSteps returns 1..10
 }
 
 // ---- the gathered triangle list (orig: DAT_002F8EC4 / count DAT_002F8EB8) ----
@@ -1010,7 +1020,7 @@ void CharShape::CharChar(CharShape& b) {              // orig: 0x000A9E30 (3.3)
         if (!b.pinned && !b.b9) bothFree = true;
         d = {F(double(a.pos.x) - a.slideStart.x), F(double(a.pos.y) - a.slideStart.y), F(double(a.pos.z) - a.slideStart.z)};
         steps = SubSteps(d, a.ext, false);
-        const double inv = 1.0 / double(steps);
+        const double inv = StepScale(steps);
         a.pos = a.slideStart;
         d = {F(double(d.x) * inv), F(double(d.y) * inv), F(double(d.z) * inv)};
     } else {
@@ -1086,7 +1096,7 @@ void CharShape::CharBox(RigidBox& x) {                // orig: 0x000AA8A0 (3.4)
     if (c.pinned && x.isStatic) return;
     NiPoint3 d{F(double(c.pos.x) - c.slideStart.x), F(double(c.pos.y) - c.slideStart.y), F(double(c.pos.z) - c.slideStart.z)};
     const u32 steps = SubSteps(d, c.ext, false);
-    const double inv = 1.0 / double(steps);
+    const double inv = StepScale(steps);
     c.pos = c.slideStart;
     d = {F(double(d.x) * inv), F(double(d.y) * inv), F(double(d.z) * inv)};
     // the box axes u_k = the 16-byte vector k of the rotation (+0x90 + 0x10 * k) = column k (NiMath.h layout)
@@ -1339,7 +1349,7 @@ void CharShape::Slide(std::vector<TriRef>& T) {       // orig: 0x000AA510 (3.7)
     if (s.pinned) return;
     NiPoint3 d{F(double(s.pos.x) - s.slideStart.x), F(double(s.pos.y) - s.slideStart.y), F(double(s.pos.z) - s.slideStart.z)};
     const u32 steps = SubSteps(d, s.ext, true);
-    const double inv = 1.0 / double(steps);
+    const double inv = StepScale(steps);
     s.pos = s.slideStart;
     d = {F(double(d.x) * inv), F(double(d.y) * inv), F(double(d.z) * inv)};
     // classification, with s.pos == s.slideStart: bits into byte 3 of the triangles' own flags

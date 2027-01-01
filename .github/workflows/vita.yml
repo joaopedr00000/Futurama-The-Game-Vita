@@ -10,16 +10,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Host regression checks
+      - name: Host regression checks including draw queue, HUD, cockpit and liquids
         run: |
           g++ -std=c++20 -O2 -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_smoke.cpp src/render/xd3d/XD3DDevice.cpp src/render/xd3d/XD3DTypes.cpp src/core/XbeImage.cpp src/engine/ni/ScreenCanvas.cpp -Wl,--gc-sections -o vita-smoke
           ./vita-smoke
-          cc -std=c11 -O3 -ffp-contract=off -Isrc tests/cpu_kernels.c src/platform/vita/CpuKernels.c -o cpu-kernels
+          g++ -std=c++20 -O2 -pthread -DFUT_VITA=1 -Isrc tests/vita_draw.cpp src/render/xd3d/XD3DDevice.cpp src/render/xd3d/XD3DTypes.cpp src/core/XbeImage.cpp -o vita-draw
+          ./vita-draw
+          g++ -std=c++20 -O2 -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_texture.cpp src/render/TextureDecode.cpp src/engine/ni/NiObjects.cpp src/engine/ni/NiStream.cpp -Wl,--gc-sections -o vita-texture
+          ./vita-texture
+          cc -std=c11 -O3 -ffast-math -fno-associative-math -ffp-contract=off -Isrc -c src/platform/vita/CpuKernels.c -o kernels.o
+          cc -std=c11 -O3 -ffp-contract=off -Isrc tests/cpu_kernels.c kernels.o -o cpu-kernels
           ./cpu-kernels
           g++ -std=c++20 -O2 -Isrc tests/vita_benchmark.cpp -o vita-benchmark
           ./vita-benchmark
           g++ -std=c++20 -O2 -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_audio_cache.cpp src/audio/vp/Vp.cpp src/audio/vp/VpFrontEnd.cpp src/audio/Wav.cpp -Wl,--gc-sections -o vita-audio-cache
           ./vita-audio-cache
+          g++ -std=c++20 -O2 -pthread -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_mixer.cpp src/audio/vp/Vp.cpp src/audio/vp/VpFrontEnd.cpp src/audio/Wav.cpp -Wl,--gc-sections -o vita-mixer
+          ./vita-mixer
+          g++ -std=c++20 -O2 -ffp-contract=off -DFUT_VITA=1 -Isrc -ffunction-sections -fdata-sections tests/vita_tracks.cpp src/engine/ni/*.cpp src/core/XbeImage.cpp src/game/input/Pad.cpp src/game/object/PlayerControl.cpp src/render/nixbox/NiXBoxRenderState.cpp src/render/xd3d/XD3DDevice.cpp src/render/xd3d/XD3DTypes.cpp -Wl,--gc-sections -o vita-tracks
+          ./vita-tracks
   build:
     runs-on: ubuntu-latest
     env:
@@ -62,13 +71,14 @@ jobs:
         run: |
           set -o pipefail
           rc=0
-          cmake --build build-vita --parallel 4 -- -k 2>&1 | tee build-vita/compile.log || rc=$?
+          cmake --build build-vita --target futurama_manual_package --parallel 4 -- -k 2>&1 | tee build-vita/compile.log || rc=$?
           if test -s build-vita/fut_vita; then
             arm-vita-eabi-readelf -lW build-vita/fut_vita | tee build-vita/elf-segments.txt
           fi
           test "$rc" -eq 0
           test -s build-vita/Futurama-Vita-experimental.vpk
           test -s build-vita/Futurama-Vita-lab.vpk
+          test -s build-vita/Futurama-Vita-lab-manual.vpk
       - name: Generate symbol table
         run: arm-vita-eabi-nm -n -C build-vita/fut_vita > build-vita/fut_vita.symbols.txt
       - name: Upload debug symbols
@@ -92,6 +102,12 @@ jobs:
           name: Futurama-Vita-lab
           path: build-vita/Futurama-Vita-lab.vpk
           if-no-files-found: error
+      - name: Upload manual Lab package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Futurama-Vita-lab-manual
+          path: build-vita/Futurama-Vita-lab-manual.vpk
+          if-no-files-found: error
       - name: Upload compile log
         if: always()
         uses: actions/upload-artifact@v4
@@ -114,5 +130,9 @@ jobs:
         with:
           name: Futurama-Vita-lab
           path: packages/lab
+      - uses: actions/download-artifact@v4
+        with:
+          name: Futurama-Vita-lab-manual
+          path: packages/manual
       - name: Verify VPK archive integrity and isolated title IDs
-        run: python3 tools/verify_vita_packages.py packages/normal/Futurama-Vita-experimental.vpk packages/lab/Futurama-Vita-lab.vpk
+        run: python3 tools/verify_vita_packages.py packages/normal/Futurama-Vita-experimental.vpk packages/lab/Futurama-Vita-lab.vpk packages/manual/Futurama-Vita-lab-manual.vpk

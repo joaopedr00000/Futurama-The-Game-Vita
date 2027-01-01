@@ -1,6 +1,6 @@
 ![Fry at his PC, launching Futurama: The Game Recomp](docs/header.png)
 
-# Futurama: The Game — PS Vita Beta 00.55
+# Futurama: The Game — PS Vita Beta 00.56
 
 **Experimental beta — playable from beginning to end, as reported by the
 maintainer. Further optimizations are coming soon.** This is not a stable
@@ -12,9 +12,13 @@ bottlenecks and plan to address them in upcoming updates. These are current
 maintainer-reported expectations, not a controlled benchmark of every level.
 The target remains 30 FPS at 960×544, with 60 Hz simulation and adaptive VSync.
 
-**[Download Beta 00.55 — Normal VPK](../../releases/tag/v00.55-beta)**
+**[Download Beta 00.56 — Normal VPK](../../releases/tag/v00.56-beta)**
 Only the Normal build is distributed in this beta release; LAB builds are
 development tools and are not included.
+
+**00.56 fixes:** updated bubble and LiveArea artwork; native LiveArea text
+credit “Port By Joaopedr00000”; X after Game Over continues from the last
+checkpoint instead of returning to the main menu.
 
 **[Installation and DATA layout](#installation-and-game-data)** ·
 **[Vita controls](#vita-controls)** · **[Technical notes](docs/VITA.md)**
@@ -174,7 +178,7 @@ are not supported.** NTSC-U is recommended for this beta; the loader also
 supports PAL, but do not mix regional archives or executables.
 
 1. On a homebrew-enabled PS Vita, install
-   `Futurama-Vita-00.55-Normal.vpk` through VitaShell. Application ID:
+   `Futurama-Vita-00.56-Normal.vpk` through VitaShell. Application ID:
    `FUTU00001`.
 2. Ensure `ur0:data/libshacccg.suprx` is installed. Obtain the shader compiler
    from your own console using the standard
@@ -288,7 +292,7 @@ orbit, not first-person aim.
 - Keep saves and existing valid DATA when updating. The Normal beta does
   not include LAB shortcuts or an automated player.
 - For bug reports, include the location, reproduction steps, screenshot if
-  relevant, and `ux0:data/futurama/boot_0055.log` plus `perf_0055.csv`.
+  relevant, and `ux0:data/futurama/boot_0056.log` plus `perf_0056.csv`.
   Copy logs before relaunching; files for the same build are overwritten.
 - Build checks passed: eight host regression suites, additional sanitizer
   checks, ARM/NEON + LTO compilation, and VPK metadata/CRC validation.

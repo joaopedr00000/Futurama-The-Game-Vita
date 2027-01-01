@@ -1,5 +1,21 @@
 # PS Vita native experimental port
 
+## 00.56 — LiveArea e continuação após Game Over
+
+- Bolha, fundo e imagem de início da LiveArea usam as artes fornecidas.
+- `Port By Joaopedr00000` é texto nativo da LiveArea, definido no XML;
+  nenhuma imagem contém o crédito.
+- Game Over preserva a sessão, o script, os estágios e o checkpoint em memória.
+  X retoma o fluxo original de respawn, sem abrir o menu ou reiniciar a fase.
+  A continuação repõe cinco vidas; saídas normais para o menu ainda liberam a fase.
+- Logs desta versão: `boot_0056.log` e `perf_0056.csv`.
+
+Teste físico: alcance um checkpoint, esgote as vidas, pressione X e confirme
+a posição, armas/munição, controles e áudio após o respawn. Repita em outra
+fase e saia pelo menu para confirmar a liberação normal da sessão.
+Reinstale o VPK para atualizar a LiveArea; substituir apenas `eboot.bin`
+não atualiza a bolha nem os recursos do shell.
+
 ## 00.55 — mira, Game Over, painéis e desempenho
 
 Instale a Normal (`FUTU00001`) ou a LAB Manual (`FUTL00001`) sobre a edição

@@ -462,12 +462,12 @@ public:
             if(vfs.Exists(std::string("scripts\\")+name+".Ful") && vfs.Exists(std::string("Levels\\")+name+"\\"+name+".nif"))levels.emplace_back(name);
         }
         static vita_logs::AsyncLog decisions;
-        decisionFile=decisions.Open("ux0:data/futurama/lab_decisions_0055.log");
-        if(decisionFile){std::fprintf(decisionFile,"build=00.55 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
-        if(!manualOnly)pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0055.log","w");
+        decisionFile=decisions.Open("ux0:data/futurama/lab_decisions_0056.log");
+        if(decisionFile){std::fprintf(decisionFile,"build=00.56 session=%llu\n",(unsigned long long)session);std::fflush(decisionFile);}
+        if(!manualOnly)pickupFile=std::fopen("ux0:data/futurama/lab_pickups_0056.log","w");
         pickupProbe.file=pickupFile;
-        if(pickupFile){std::fprintf(pickupFile,"build=00.55 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
-        if(!manualOnly)trace=std::fopen("ux0:data/futurama/lab_trace_0055.csv","w");
+        if(pickupFile){std::fprintf(pickupFile,"build=00.56 results: 1=not_collectable 2=height 3=distance 4=collision 5=rejected 6=collected\n");std::fflush(pickupFile);}
+        if(!manualOnly)trace=std::fopen("ux0:data/futurama/lab_trace_0056.csv","w");
         if(trace){std::fprintf(trace,"session,frame,level,stage,context,ready,x,y,z,health,lives,goal,axis_x,axis_y,buttons,A,B,X,Y,action\n");std::fflush(trace);}
         std::fprintf(stderr,"[lab][start] discovered_levels=%u session=%llu isolated_saves=1\n",unsigned(levels.size()),(unsigned long long)session);
         for(auto& name:levels)std::fprintf(stderr,"[lab][discovered] %s\n",name.c_str());

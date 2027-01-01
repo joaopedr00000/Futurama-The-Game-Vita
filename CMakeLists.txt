@@ -229,8 +229,12 @@ if(FUT_VITA)
     # Request +109 MiB of USER_RW RAM through param.sfo (256 -> 365 MiB).
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_vpk(Futurama-Vita-experimental.vpk FUTU00001 eboot.bin
-        VERSION 00.55 NAME "Futurama Vita"
-        FILE assets/vita/prompts/cross.png prompts/cross.png
+        VERSION 00.56 NAME "Futurama Vita"
+        FILE assets/vita/icon0.png sce_sys/icon0.png
+             assets/vita/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
+             assets/vita/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+             assets/vita/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+             assets/vita/prompts/cross.png prompts/cross.png
              assets/vita/prompts/circle.png prompts/circle.png
              assets/vita/prompts/square.png prompts/square.png
              assets/vita/prompts/triangle.png prompts/triangle.png
@@ -256,13 +260,18 @@ if(FUT_VITA)
     set(lab_marker "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/lab.enable")
     set(lab_args -a "${lab_marker}=lab.enable")
     set(lab_inputs "${lab_marker}")
+    foreach(file icon0.png livearea/contents/template.xml livearea/contents/bg.png livearea/contents/startup.png)
+        set(asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/${file}")
+        list(APPEND lab_args -a "${asset}=sce_sys/${file}")
+        list(APPEND lab_inputs "${asset}")
+    endforeach()
     foreach(icon cross circle square triangle l1 r1 l2 r2 dpad_left dpad_right dpad_up dpad_down l r start select select_l select_r)
         set(asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/prompts/${icon}.png")
         list(APPEND lab_args -a "${asset}=prompts/${icon}.png")
         list(APPEND lab_inputs "${asset}")
     endforeach()
     add_custom_command(OUTPUT "${lab_sfo}"
-        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.55 -s TITLE_ID=FUTL00001
+        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.56 -s TITLE_ID=FUTL00001
                 "Futurama Vita AI Lab" "${lab_sfo}"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
         VERBATIM)
@@ -279,7 +288,7 @@ if(FUT_VITA)
     set(manual_vpk "${CMAKE_CURRENT_BINARY_DIR}/Futurama-Vita-lab-manual.vpk")
     set(manual_marker "${CMAKE_CURRENT_SOURCE_DIR}/assets/vita/lab.manual")
     add_custom_command(OUTPUT "${manual_vpk}"
-        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.55 -s TITLE_ID=FUTL00001
+        COMMAND "${VITA_MKSFOEX}" -d ATTRIBUTE2=12 -s APP_VER=00.56 -s TITLE_ID=FUTL00001
                 "Futurama Vita LAB" "${manual_sfo}"
         COMMAND "${CMAKE_COMMAND}" -E rm -f "${manual_vpk}.tmp"
         COMMAND "${VITA_PACK_VPK}" ${lab_args} -a "${manual_marker}=lab.manual"

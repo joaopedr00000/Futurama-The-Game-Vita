@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<livearea style="psmobile" format-ver="01.00" content-rev="1">
+  <livearea-background><image>bg.png</image></livearea-background>
+  <gate><startup-image>startup.png</startup-image></gate>
+  <!-- Native shell text: the credit is not baked into any PNG. -->
+  <frame id="frame4">
+    <liveitem>
+      <text align="right" valign="bottom" text-align="right" text-valign="bottom" word-wrap="off" ellipsis="off">
+        <str size="18" color="#ffffff" shadow="on">Port By Joaopedr00000</str>
+      </text>
+    </liveitem>
+  </frame>
+</livearea>
